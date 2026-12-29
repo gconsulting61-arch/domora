@@ -12,8 +12,8 @@ import {
 } from 'firebase/auth';
 import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
 import { ensureUserProfile } from '../services/domoraService';
-import { auth, googleProvider } from '../services/firebase';
-import { getFriendlyErrorMessage } from '../services/firestoreErrors';
+import { auth, googleProvider, isAuthDomainAuthorized } from '../services/firebase';
+import { authDomainNotAuthorizedMessage, getFriendlyErrorMessage } from '../services/firestoreErrors';
 import type { UserProfile } from '../types/domora';
 
 interface AuthContextValue {
@@ -70,6 +70,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const loginWithGoogle = useCallback(async (): Promise<boolean> => {
     setAuthError(null);
+    if (!(await isAuthDomainAuthorized())) {
+      setAuthError(authDomainNotAuthorizedMessage());
+      return false;
+    }
     try {
       await signInWithPopup(auth, googleProvider);
       return true;

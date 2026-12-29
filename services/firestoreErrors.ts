@@ -52,8 +52,16 @@ export function handleFirestoreError(
   throw new Error(JSON.stringify(errInfo));
 }
 
+export function authDomainNotAuthorizedMessage(): string {
+  const host = typeof window !== 'undefined' ? window.location.hostname : 'o domínio atual';
+  return `O domínio ${host} não está autorizado para o acesso com Google no Firebase. Adicione-o em Firebase Console → Authentication → Settings → Authorized domains.`;
+}
+
 export function getFriendlyErrorMessage(error: unknown): string {
   const raw = error instanceof Error ? error.message : String(error);
+  if (raw.includes('auth/unauthorized-domain') || raw.includes('not authorized for OAuth')) {
+    return authDomainNotAuthorizedMessage();
+  }
   if (raw.includes('permission-denied') || raw.includes('Missing or insufficient permissions')) {
     return 'Não tem permissão para executar esta operação nesta empresa.';
   }
