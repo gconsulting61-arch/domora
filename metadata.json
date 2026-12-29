@@ -1,0 +1,6 @@
+{
+  "name": "DOMORA — Intelligent Property Management",
+  "description": "Plataforma empresarial de gestão imobiliária e condominial multi-tenant. A inteligência por trás de cada espaço.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
