@@ -1,0 +1,1850 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global fail-closed safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Core helper primitives
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() > 0 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isBootstrappedSuperAdmin() {
+      return isVerifiedUser() && request.auth.token.email == 'projectocinquenta@gmail.com';
+    }
+
+    function userProfilePath(uid) {
+      return /databases/$(database)/documents/users/$(uid);
+    }
+
+    function hasActiveProfile() {
+      return isSignedIn() && exists(userProfilePath(request.auth.uid)) &&
+        get(userProfilePath(request.auth.uid)).data.status == 'active';
+    }
+
+    function currentUserData() {
+      return get(userProfilePath(request.auth.uid)).data;
+    }
+
+    function isSuperAdmin() {
+      return isBootstrappedSuperAdmin() ||
+        (hasActiveProfile() && currentUserData().role == 'super_admin');
+    }
+
+    function belongsToCompany(companyId) {
+      return hasActiveProfile() && currentUserData().companyId == companyId;
+    }
+
+    function canManageCompany(companyId) {
+      return isSuperAdmin() ||
+        (belongsToCompany(companyId) && currentUserData().role in ['company_admin', 'condo_manager']);
+    }
+
+    function canManageTenantOperations(companyId) {
+      return isSuperAdmin() ||
+        (belongsToCompany(companyId) && currentUserData().role in ['company_admin', 'condo_manager', 'admin_staff', 'finance_director']);
+    }
+
+    // Validation helpers
+    function isOptionalString(data, field, maxLen) {
+      return !(field in data) || (data[field] is string && data[field].size() <= maxLen);
+    }
+
+    function isValidCompany(data) {
+      return data.keys().hasAll(['name', 'email', 'deploymentMode', 'plan', 'maxUnits', 'status', 'ownerId', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['name', 'legalName', 'nif', 'email', 'phone', 'country', 'province', 'address', 'deploymentMode', 'plan', 'maxUnits', 'status', 'ownerId', 'createdAt', 'updatedAt']) &&
+        data.name is string && data.name.size() >= 2 && data.name.size() <= 140 &&
+        isOptionalString(data, 'legalName', 180) &&
+        isOptionalString(data, 'nif', 40) &&
+        data.email is string && data.email.size() >= 5 && data.email.size() <= 160 &&
+        isOptionalString(data, 'phone', 40) &&
+        isOptionalString(data, 'country', 60) &&
+        isOptionalString(data, 'province', 80) &&
+        isOptionalString(data, 'address', 240) &&
+        data.deploymentMode in ['cloud', 'private'] &&
+        data.plan in ['starter', 'professional', 'business', 'enterprise'] &&
+        data.maxUnits is number && data.maxUnits >= 1 && data.maxUnits <= 100000 &&
+        data.status in ['active', 'trial', 'suspended'] &&
+        isValidId(data.ownerId) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidRole(role) {
+      return role in [
+        'super_admin',
+        'company_admin',
+        'condo_manager',
+        'finance_director',
+        'admin_staff',
+        'doorman',
+        'security',
+        'owner',
+        'tenant',
+        'resident',
+        'service_provider'
+      ];
+    }
+
+    function isValidUserProfile(data) {
+      return data.keys().hasAll(['uid', 'email', 'displayName', 'companyId', 'role', 'status', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'email', 'displayName', 'phone', 'companyId', 'role', 'status', 'jobTitle', 'acceptedInviteId', 'createdAt', 'updatedAt']) &&
+        isValidId(data.uid) &&
+        data.email is string && data.email.size() >= 5 && data.email.size() <= 160 &&
+        data.displayName is string && data.displayName.size() >= 2 && data.displayName.size() <= 120 &&
+        isOptionalString(data, 'phone', 40) &&
+        data.companyId is string && data.companyId.size() <= 128 &&
+        isValidRole(data.role) &&
+        data.status in ['active', 'invited', 'suspended'] &&
+        isOptionalString(data, 'jobTitle', 100) &&
+        isOptionalString(data, 'acceptedInviteId', 128) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidCondominium(data) {
+      return data.keys().hasAll(['companyId', 'name', 'code', 'type', 'province', 'municipality', 'unitCount', 'status', 'createdBy', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['companyId', 'name', 'code', 'type', 'address', 'province', 'municipality', 'district', 'neighborhood', 'phone', 'email', 'managerName', 'unitCount', 'startDate', 'regulationNote', 'status', 'createdBy', 'createdAt', 'updatedAt']) &&
+        isValidId(data.companyId) &&
+        data.name is string && data.name.size() >= 2 && data.name.size() <= 140 &&
+        data.code is string && data.code.size() >= 2 && data.code.size() <= 30 &&
+        data.type in ['vertical', 'horizontal', 'gated_community', 'urbanization', 'housing_complex', 'mixed', 'commercial'] &&
+        isOptionalString(data, 'address', 240) &&
+        data.province is string && data.province.size() >= 2 && data.province.size() <= 80 &&
+        data.municipality is string && data.municipality.size() >= 2 && data.municipality.size() <= 80 &&
+        isOptionalString(data, 'district', 80) &&
+        isOptionalString(data, 'neighborhood', 80) &&
+        isOptionalString(data, 'phone', 40) &&
+        isOptionalString(data, 'email', 160) &&
+        isOptionalString(data, 'managerName', 120) &&
+        data.unitCount is number && data.unitCount >= 0 && data.unitCount <= 50000 &&
+        isOptionalString(data, 'startDate', 20) &&
+        isOptionalString(data, 'regulationNote', 1000) &&
+        data.status in ['active', 'onboarding', 'inactive'] &&
+        isValidId(data.createdBy) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidBuilding(data) {
+      return data.keys().hasAll(['companyId', 'condominiumId', 'name', 'code', 'blocksCount', 'floorsCount', 'plannedUnits', 'createdBy', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['companyId', 'condominiumId', 'name', 'code', 'blocksCount', 'floorsCount', 'plannedUnits', 'createdBy', 'createdAt', 'updatedAt']) &&
+        isValidId(data.companyId) &&
+        isValidId(data.condominiumId) &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 120 &&
+        data.code is string && data.code.size() >= 1 && data.code.size() <= 30 &&
+        data.blocksCount is number && data.blocksCount >= 1 && data.blocksCount <= 100 &&
+        data.floorsCount is number && data.floorsCount >= 1 && data.floorsCount <= 200 &&
+        data.plannedUnits is number && data.plannedUnits >= 0 && data.plannedUnits <= 10000 &&
+        isValidId(data.createdBy) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidApartment(data) {
+      return data.keys().hasAll(['companyId', 'condominiumId', 'buildingId', 'unitNumber', 'typology', 'areaSqm', 'occupancyStatus', 'createdBy', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['companyId', 'condominiumId', 'buildingId', 'block', 'floor', 'unitNumber', 'typology', 'areaSqm', 'bedrooms', 'garageSpots', 'hasStorage', 'occupancyStatus', 'ownerName', 'createdBy', 'createdAt', 'updatedAt']) &&
+        isValidId(data.companyId) &&
+        isValidId(data.condominiumId) &&
+        isValidId(data.buildingId) &&
+        isOptionalString(data, 'block', 30) &&
+        (!('floor' in data) || (data.floor is number && data.floor >= -5 && data.floor <= 200)) &&
+        data.unitNumber is string && data.unitNumber.size() >= 1 && data.unitNumber.size() <= 30 &&
+        data.typology is string && data.typology.size() >= 1 && data.typology.size() <= 20 &&
+        data.areaSqm is number && data.areaSqm >= 0 && data.areaSqm <= 10000 &&
+        (!('bedrooms' in data) || (data.bedrooms is number && data.bedrooms >= 0 && data.bedrooms <= 30)) &&
+        (!('garageSpots' in data) || (data.garageSpots is number && data.garageSpots >= 0 && data.garageSpots <= 20)) &&
+        (!('hasStorage' in data) || data.hasStorage is bool) &&
+        data.occupancyStatus in ['occupied', 'vacant', 'rented', 'maintenance'] &&
+        isOptionalString(data, 'ownerName', 120) &&
+        isValidId(data.createdBy) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidVilla(data) {
+      return data.keys().hasAll(['companyId', 'condominiumId', 'zone', 'plotCode', 'villaNumber', 'landAreaSqm', 'builtAreaSqm', 'occupancyStatus', 'createdBy', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['companyId', 'condominiumId', 'zone', 'quadra', 'street', 'plotCode', 'villaNumber', 'landAreaSqm', 'builtAreaSqm', 'bedrooms', 'bathrooms', 'hasGarage', 'hasPool', 'hasGarden', 'hasAnnex', 'occupancyStatus', 'ownerName', 'createdBy', 'createdAt', 'updatedAt']) &&
+        isValidId(data.companyId) &&
+        isValidId(data.condominiumId) &&
+        data.zone is string && data.zone.size() >= 1 && data.zone.size() <= 60 &&
+        isOptionalString(data, 'quadra', 30) &&
+        isOptionalString(data, 'street', 100) &&
+        data.plotCode is string && data.plotCode.size() >= 1 && data.plotCode.size() <= 40 &&
+        data.villaNumber is string && data.villaNumber.size() >= 1 && data.villaNumber.size() <= 30 &&
+        data.landAreaSqm is number && data.landAreaSqm >= 0 && data.landAreaSqm <= 100000 &&
+        data.builtAreaSqm is number && data.builtAreaSqm >= 0 && data.builtAreaSqm <= 50000 &&
+        (!('bedrooms' in data) || (data.bedrooms is number && data.bedrooms >= 0 && data.bedrooms <= 30)) &&
+        (!('bathrooms' in data) || (data.bathrooms is number && data.bathrooms >= 0 && data.bathrooms <= 30)) &&
+        (!('hasGarage' in data) || data.hasGarage is bool) &&
+        (!('hasPool' in data) || data.hasPool is bool) &&
+        (!('hasGarden' in data) || data.hasGarden is bool) &&
+        (!('hasAnnex' in data) || data.hasAnnex is bool) &&
+        data.occupancyStatus in ['occupied', 'vacant', 'rented', 'maintenance'] &&
+        isOptionalString(data, 'ownerName', 120) &&
+        isValidId(data.createdBy) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidInvitation(data) {
+      return data.keys().hasAll(['companyId', 'email', 'displayName', 'role', 'status', 'invitedBy', 'createdAt']) &&
+        data.keys().hasOnly(['companyId', 'email', 'displayName', 'role', 'status', 'invitedBy', 'createdAt', 'condominiumId', 'unitType', 'unitId', 'unitLabel', 'permissions']) &&
+        isValidId(data.companyId) &&
+        data.email is string && data.email.size() >= 5 && data.email.size() <= 160 &&
+        data.displayName is string && data.displayName.size() >= 2 && data.displayName.size() <= 120 &&
+        data.role in ['company_admin', 'condo_manager', 'finance_director', 'admin_staff', 'doorman', 'security', 'owner', 'tenant', 'resident', 'service_provider'] &&
+        data.status in ['pending', 'accepted', 'revoked'] &&
+        isValidId(data.invitedBy) &&
+        data.createdAt is timestamp &&
+        isOptionalString(data, 'condominiumId', 128) &&
+        (!('unitType' in data) || data.unitType in ['apartment', 'villa', '']) &&
+        isOptionalString(data, 'unitId', 128) &&
+        isOptionalString(data, 'unitLabel', 80) &&
+        (!('permissions' in data) || data.permissions is map);
+    }
+
+    function isValidAuditLog(data) {
+      return data.keys().hasAll(['companyId', 'actorId', 'actorEmail', 'action', 'entityType', 'entityId', 'summary', 'createdAt']) &&
+        data.keys().hasOnly(['companyId', 'actorId', 'actorEmail', 'action', 'entityType', 'entityId', 'summary', 'createdAt']) &&
+        isValidId(data.companyId) &&
+        isValidId(data.actorId) &&
+        data.actorEmail is string && data.actorEmail.size() <= 160 &&
+        data.action is string && data.action.size() >= 2 && data.action.size() <= 80 &&
+        data.entityType is string && data.entityType.size() >= 2 && data.entityType.size() <= 50 &&
+        data.entityId is string && data.entityId.size() <= 128 &&
+        data.summary is string && data.summary.size() >= 2 && data.summary.size() <= 260 &&
+        data.createdAt is timestamp;
+    }
+
+    // COMPANIES (Multi-Tenant Root)
+    match /companies/{companyId} {
+      allow get: if isValidId(companyId) && (isSuperAdmin() || belongsToCompany(companyId) || (isSignedIn() && existing().ownerId == request.auth.uid));
+      allow list: if isSignedIn() && (isSuperAdmin() || existing().ownerId == request.auth.uid || (hasActiveProfile() && existing().ownerId == currentUserData().uid));
+      allow create: if isVerifiedUser() &&
+        isValidId(companyId) &&
+        isValidCompany(incoming()) &&
+        incoming().ownerId == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser() &&
+        isValidId(companyId) &&
+        isValidCompany(incoming()) &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          isSuperAdmin() ||
+          (
+            canManageCompany(companyId) &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['name', 'legalName', 'nif', 'email', 'phone', 'country', 'province', 'address', 'updatedAt'])
+          )
+        );
+      allow delete: if isValidId(companyId) && isSuperAdmin();
+    }
+
+    // USERS (PII isolated to owner, same-company admin, or super admin)
+    match /users/{userId} {
+      allow get: if isValidId(userId) && (
+        isSuperAdmin() ||
+        (isSignedIn() && request.auth.uid == userId) ||
+        (hasActiveProfile() && currentUserData().role in ['company_admin', 'condo_manager'] && existing().companyId == currentUserData().companyId)
+      );
+      allow list: if isSignedIn() && (
+        isSuperAdmin() ||
+        (hasActiveProfile() && currentUserData().role in ['company_admin', 'condo_manager'] && existing().companyId == currentUserData().companyId)
+      );
+      allow create: if isVerifiedUser() &&
+        isValidId(userId) &&
+        userId == request.auth.uid &&
+        isValidUserProfile(incoming()) &&
+        incoming().uid == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        (
+          isBootstrappedSuperAdmin() ||
+          (
+            incoming().companyId == '' &&
+            incoming().role in ['company_admin', 'resident'] &&
+            incoming().status == 'active'
+          )
+        );
+      allow update: if isVerifiedUser() &&
+        isValidId(userId) &&
+        isValidUserProfile(incoming()) &&
+        incoming().uid == existing().uid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          isSuperAdmin() ||
+          (
+            request.auth.uid == userId &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'phone', 'jobTitle', 'updatedAt'])
+          ) ||
+          (
+            request.auth.uid == userId &&
+            existing().companyId == '' &&
+            incoming().role == 'company_admin' &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['companyId', 'role', 'updatedAt']) &&
+            exists(/databases/$(database)/documents/companies/$(incoming().companyId)) &&
+            get(/databases/$(database)/documents/companies/$(incoming().companyId)).data.ownerId == request.auth.uid
+          ) ||
+          (
+            request.auth.uid == userId &&
+            existing().companyId == '' &&
+            incoming().role != 'super_admin' &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['companyId', 'role', 'acceptedInviteId', 'updatedAt']) &&
+            isValidId(incoming().acceptedInviteId) &&
+            exists(/databases/$(database)/documents/invitations/$(incoming().acceptedInviteId)) &&
+            get(/databases/$(database)/documents/invitations/$(incoming().acceptedInviteId)).data.email == request.auth.token.email.lower() &&
+            get(/databases/$(database)/documents/invitations/$(incoming().acceptedInviteId)).data.status == 'pending' &&
+            incoming().companyId == get(/databases/$(database)/documents/invitations/$(incoming().acceptedInviteId)).data.companyId &&
+            incoming().role == get(/databases/$(database)/documents/invitations/$(incoming().acceptedInviteId)).data.role
+          ) ||
+          (
+            canManageCompany(existing().companyId) &&
+            incoming().companyId == existing().companyId &&
+            incoming().role != 'super_admin' &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'phone', 'jobTitle', 'role', 'status', 'updatedAt'])
+          )
+        );
+      allow delete: if isValidId(userId) && isSuperAdmin();
+    }
+
+    // CONDOMINIUMS
+    match /condominiums/{condoId} {
+      allow get: if isValidId(condoId) && (isSuperAdmin() || belongsToCompany(existing().companyId));
+      allow list: if isSignedIn() && (isSuperAdmin() || (hasActiveProfile() && existing().companyId == currentUserData().companyId));
+      allow create: if isVerifiedUser() &&
+        isValidId(condoId) &&
+        isValidCondominium(incoming()) &&
+        incoming().createdBy == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        canManageTenantOperations(incoming().companyId) &&
+        exists(/databases/$(database)/documents/companies/$(incoming().companyId));
+      allow update: if isVerifiedUser() &&
+        isValidId(condoId) &&
+        isValidCondominium(incoming()) &&
+        incoming().companyId == existing().companyId &&
+        incoming().createdBy == existing().createdBy &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        canManageTenantOperations(existing().companyId) &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'name', 'code', 'type', 'address', 'province', 'municipality', 'district',
+          'neighborhood', 'phone', 'email', 'managerName', 'unitCount', 'startDate',
+          'regulationNote', 'status', 'updatedAt'
+        ]);
+      allow delete: if isValidId(condoId) && canManageCompany(existing().companyId);
+    }
+
+    // BUILDINGS
+    match /buildings/{buildingId} {
+      allow get: if isValidId(buildingId) && (isSuperAdmin() || belongsToCompany(existing().companyId));
+      allow list: if isSignedIn() && (isSuperAdmin() || (hasActiveProfile() && existing().companyId == currentUserData().companyId));
+      allow create: if isVerifiedUser() &&
+        isValidId(buildingId) &&
+        isValidBuilding(incoming()) &&
+        incoming().createdBy == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        canManageTenantOperations(incoming().companyId) &&
+        exists(/databases/$(database)/documents/condominiums/$(incoming().condominiumId)) &&
+        get(/databases/$(database)/documents/condominiums/$(incoming().condominiumId)).data.companyId == incoming().companyId;
+      allow update: if isVerifiedUser() &&
+        isValidId(buildingId) &&
+        isValidBuilding(incoming()) &&
+        incoming().companyId == existing().companyId &&
+        incoming().condominiumId == existing().condominiumId &&
+        incoming().createdBy == existing().createdBy &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        canManageTenantOperations(existing().companyId) &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['name', 'code', 'blocksCount', 'floorsCount', 'plannedUnits', 'updatedAt']);
+      allow delete: if isValidId(buildingId) && canManageCompany(existing().companyId);
+    }
+
+    // APARTMENTS
+    match /apartments/{apartmentId} {
+      allow get: if isValidId(apartmentId) && (isSuperAdmin() || belongsToCompany(existing().companyId));
+      allow list: if isSignedIn() && (isSuperAdmin() || (hasActiveProfile() && existing().companyId == currentUserData().companyId));
+      allow create: if isVerifiedUser() &&
+        isValidId(apartmentId) &&
+        isValidApartment(incoming()) &&
+        incoming().createdBy == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        canManageTenantOperations(incoming().companyId) &&
+        exists(/databases/$(database)/documents/buildings/$(incoming().buildingId)) &&
+        get(/databases/$(database)/documents/buildings/$(incoming().buildingId)).data.companyId == incoming().companyId;
+      allow update: if isVerifiedUser() &&
+        isValidId(apartmentId) &&
+        isValidApartment(incoming()) &&
+        incoming().companyId == existing().companyId &&
+        incoming().condominiumId == existing().condominiumId &&
+        incoming().buildingId == existing().buildingId &&
+        incoming().createdBy == existing().createdBy &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        canManageTenantOperations(existing().companyId) &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'block', 'floor', 'unitNumber', 'typology', 'areaSqm', 'bedrooms',
+          'garageSpots', 'hasStorage', 'occupancyStatus', 'ownerName', 'updatedAt'
+        ]);
+      allow delete: if isValidId(apartmentId) && canManageCompany(existing().companyId);
+    }
+
+    // VILLAS
+    match /villas/{villaId} {
+      allow get: if isValidId(villaId) && (isSuperAdmin() || belongsToCompany(existing().companyId));
+      allow list: if isSignedIn() && (isSuperAdmin() || (hasActiveProfile() && existing().companyId == currentUserData().companyId));
+      allow create: if isVerifiedUser() &&
+        isValidId(villaId) &&
+        isValidVilla(incoming()) &&
+        incoming().createdBy == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        canManageTenantOperations(incoming().companyId) &&
+        exists(/databases/$(database)/documents/condominiums/$(incoming().condominiumId)) &&
+        get(/databases/$(database)/documents/condominiums/$(incoming().condominiumId)).data.companyId == incoming().companyId;
+      allow update: if isVerifiedUser() &&
+        isValidId(villaId) &&
+        isValidVilla(incoming()) &&
+        incoming().companyId == existing().companyId &&
+        incoming().condominiumId == existing().condominiumId &&
+        incoming().createdBy == existing().createdBy &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        canManageTenantOperations(existing().companyId) &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'zone', 'quadra', 'street', 'plotCode', 'villaNumber', 'landAreaSqm', 'builtAreaSqm',
+          'bedrooms', 'bathrooms', 'hasGarage', 'hasPool', 'hasGarden', 'hasAnnex',
+          'occupancyStatus', 'ownerName', 'updatedAt'
+        ]);
+      allow delete: if isValidId(villaId) && canManageCompany(existing().companyId);
+    }
+
+    // INVITATIONS
+    match /invitations/{inviteId} {
+      allow get: if isValidId(inviteId) && (
+        isSuperAdmin() ||
+        canManageCompany(existing().companyId) ||
+        (isVerifiedUser() && existing().email == request.auth.token.email.lower())
+      );
+      allow list: if isSignedIn() && (
+        isSuperAdmin() ||
+        (hasActiveProfile() && currentUserData().role in ['company_admin', 'condo_manager'] && existing().companyId == currentUserData().companyId) ||
+        (isVerifiedUser() && existing().email == request.auth.token.email.lower())
+      );
+      allow create: if isVerifiedUser() &&
+        isValidId(inviteId) &&
+        isValidInvitation(incoming()) &&
+        incoming().invitedBy == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        (
+          canManageCompany(incoming().companyId) ||
+          (
+            belongsToCompany(incoming().companyId) &&
+            currentUserData().role in ['owner', 'tenant'] &&
+            incoming().role == 'resident' &&
+            incoming().status == 'pending' &&
+            'unitId' in incoming() &&
+            incoming().unitId is string &&
+            incoming().unitId.size() > 0
+          )
+        );
+      allow update: if isVerifiedUser() &&
+        isValidId(inviteId) &&
+        isValidInvitation(incoming()) &&
+        incoming().companyId == existing().companyId &&
+        incoming().invitedBy == existing().invitedBy &&
+        incoming().createdAt == existing().createdAt &&
+        (
+          (
+            canManageCompany(existing().companyId) &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'role'])
+          ) ||
+          (
+            existing().email == request.auth.token.email.lower() &&
+            existing().status == 'pending' &&
+            incoming().status == 'accepted' &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['status'])
+          )
+        );
+      allow delete: if isValidId(inviteId) && canManageCompany(existing().companyId);
+    }
+
+    // PHASE 2 VALIDATION HELPERS
+    function isValidPerson(data) {
+      return data.keys().hasAll(['companyId', 'fullName', 'category', 'status', 'createdBy', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['companyId', 'fullName', 'category', 'documentType', 'documentNumber', 'phone', 'whatsapp', 'email', 'address', 'emergencyName', 'emergencyPhone', 'notes', 'status', 'createdBy', 'createdAt', 'updatedAt']) &&
+        isValidId(data.companyId) &&
+        data.fullName is string && data.fullName.size() >= 2 && data.fullName.size() <= 140 &&
+        data.category in ['owner', 'tenant', 'resident', 'employee', 'service_provider'] &&
+        (!('documentType' in data) || data.documentType in ['bi', 'passport', 'nif', 'residence_card', 'other']) &&
+        isOptionalString(data, 'documentNumber', 50) &&
+        isOptionalString(data, 'phone', 40) &&
+        isOptionalString(data, 'whatsapp', 40) &&
+        isOptionalString(data, 'email', 160) &&
+        isOptionalString(data, 'address', 240) &&
+        isOptionalString(data, 'emergencyName', 120) &&
+        isOptionalString(data, 'emergencyPhone', 40) &&
+        isOptionalString(data, 'notes', 600) &&
+        data.status in ['active', 'inactive'] &&
+        isValidId(data.createdBy) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidUnitLink(data) {
+      return data.keys().hasAll(['companyId', 'condominiumId', 'unitType', 'unitId', 'unitLabel', 'personId', 'personName', 'relationType', 'startDate', 'status', 'createdBy', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['companyId', 'condominiumId', 'unitType', 'unitId', 'unitLabel', 'personId', 'personName', 'relationType', 'ownershipPercent', 'startDate', 'endDate', 'status', 'notes', 'createdBy', 'createdAt', 'updatedAt']) &&
+        isValidId(data.companyId) &&
+        isValidId(data.condominiumId) &&
+        data.unitType in ['apartment', 'villa'] &&
+        isValidId(data.unitId) &&
+        data.unitLabel is string && data.unitLabel.size() >= 1 && data.unitLabel.size() <= 80 &&
+        isValidId(data.personId) &&
+        data.personName is string && data.personName.size() >= 2 && data.personName.size() <= 140 &&
+        data.relationType in ['owner', 'co_owner', 'tenant', 'resident'] &&
+        (!('ownershipPercent' in data) || (data.ownershipPercent is number && data.ownershipPercent >= 0 && data.ownershipPercent <= 100)) &&
+        data.startDate is string && data.startDate.size() >= 4 && data.startDate.size() <= 20 &&
+        isOptionalString(data, 'endDate', 20) &&
+        data.status in ['active', 'ended'] &&
+        isOptionalString(data, 'notes', 400) &&
+        isValidId(data.createdBy) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidLease(data) {
+      return data.keys().hasAll(['companyId', 'condominiumId', 'unitType', 'unitId', 'unitLabel', 'contractCode', 'tenantId', 'tenantName', 'startDate', 'monthlyRent', 'currency', 'status', 'createdBy', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['companyId', 'condominiumId', 'unitType', 'unitId', 'unitLabel', 'contractCode', 'ownerId', 'ownerName', 'tenantId', 'tenantName', 'startDate', 'endDate', 'monthlyRent', 'depositAmount', 'currency', 'paymentDay', 'status', 'notes', 'createdBy', 'createdAt', 'updatedAt']) &&
+        isValidId(data.companyId) &&
+        isValidId(data.condominiumId) &&
+        data.unitType in ['apartment', 'villa'] &&
+        isValidId(data.unitId) &&
+        data.unitLabel is string && data.unitLabel.size() >= 1 && data.unitLabel.size() <= 80 &&
+        data.contractCode is string && data.contractCode.size() >= 2 && data.contractCode.size() <= 40 &&
+        (!('ownerId' in data) || (data.ownerId is string && data.ownerId.size() <= 128)) &&
+        isOptionalString(data, 'ownerName', 140) &&
+        isValidId(data.tenantId) &&
+        data.tenantName is string && data.tenantName.size() >= 2 && data.tenantName.size() <= 140 &&
+        data.startDate is string && data.startDate.size() >= 4 && data.startDate.size() <= 20 &&
+        isOptionalString(data, 'endDate', 20) &&
+        data.monthlyRent is number && data.monthlyRent >= 0 && data.monthlyRent <= 1000000000 &&
+        (!('depositAmount' in data) || (data.depositAmount is number && data.depositAmount >= 0 && data.depositAmount <= 1000000000)) &&
+        data.currency in ['AOA', 'USD', 'EUR'] &&
+        (!('paymentDay' in data) || (data.paymentDay is number && data.paymentDay >= 1 && data.paymentDay <= 31)) &&
+        data.status in ['active', 'expiring', 'ended', 'terminated'] &&
+        isOptionalString(data, 'notes', 600) &&
+        isValidId(data.createdBy) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    // PEOPLE (PII restricted to authorized tenant operations roles and super admin)
+    match /people/{personId} {
+      allow get: if isValidId(personId) && canManageTenantOperations(existing().companyId);
+      allow list: if isSignedIn() && (
+        isSuperAdmin() ||
+        (hasActiveProfile() && currentUserData().role in ['company_admin', 'condo_manager', 'admin_staff', 'finance_director'] && existing().companyId == currentUserData().companyId)
+      );
+      allow create: if isVerifiedUser() &&
+        isValidId(personId) &&
+        isValidPerson(incoming()) &&
+        incoming().createdBy == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        canManageTenantOperations(incoming().companyId) &&
+        exists(/databases/$(database)/documents/companies/$(incoming().companyId));
+      allow update: if isVerifiedUser() &&
+        isValidId(personId) &&
+        isValidPerson(incoming()) &&
+        incoming().companyId == existing().companyId &&
+        incoming().createdBy == existing().createdBy &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        canManageTenantOperations(existing().companyId) &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'fullName', 'category', 'documentType', 'documentNumber', 'phone', 'whatsapp',
+          'email', 'address', 'emergencyName', 'emergencyPhone', 'notes', 'status', 'updatedAt'
+        ]);
+      allow delete: if isValidId(personId) && canManageCompany(existing().companyId);
+    }
+
+    // UNIT LINKS (Occupancy & ownership history)
+    match /unit_links/{linkId} {
+      allow get: if isValidId(linkId) && (isSuperAdmin() || belongsToCompany(existing().companyId));
+      allow list: if isSignedIn() && (
+        isSuperAdmin() ||
+        (hasActiveProfile() && existing().companyId == currentUserData().companyId)
+      );
+      allow create: if isVerifiedUser() &&
+        isValidId(linkId) &&
+        isValidUnitLink(incoming()) &&
+        incoming().createdBy == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        canManageTenantOperations(incoming().companyId) &&
+        exists(/databases/$(database)/documents/condominiums/$(incoming().condominiumId)) &&
+        get(/databases/$(database)/documents/condominiums/$(incoming().condominiumId)).data.companyId == incoming().companyId &&
+        exists(/databases/$(database)/documents/people/$(incoming().personId)) &&
+        get(/databases/$(database)/documents/people/$(incoming().personId)).data.companyId == incoming().companyId;
+      allow update: if isVerifiedUser() &&
+        isValidId(linkId) &&
+        isValidUnitLink(incoming()) &&
+        incoming().companyId == existing().companyId &&
+        incoming().condominiumId == existing().condominiumId &&
+        incoming().unitType == existing().unitType &&
+        incoming().unitId == existing().unitId &&
+        incoming().personId == existing().personId &&
+        incoming().createdBy == existing().createdBy &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        canManageTenantOperations(existing().companyId) &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'relationType', 'ownershipPercent', 'startDate', 'endDate', 'status', 'notes', 'updatedAt'
+        ]);
+      allow delete: if isValidId(linkId) && canManageCompany(existing().companyId);
+    }
+
+    // LEASES (Rental contracts)
+    match /leases/{leaseId} {
+      allow get: if isValidId(leaseId) && canManageTenantOperations(existing().companyId);
+      allow list: if isSignedIn() && (
+        isSuperAdmin() ||
+        (hasActiveProfile() && currentUserData().role in ['company_admin', 'condo_manager', 'admin_staff', 'finance_director'] && existing().companyId == currentUserData().companyId)
+      );
+      allow create: if isVerifiedUser() &&
+        isValidId(leaseId) &&
+        isValidLease(incoming()) &&
+        incoming().createdBy == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        canManageTenantOperations(incoming().companyId) &&
+        exists(/databases/$(database)/documents/condominiums/$(incoming().condominiumId)) &&
+        get(/databases/$(database)/documents/condominiums/$(incoming().condominiumId)).data.companyId == incoming().companyId &&
+        exists(/databases/$(database)/documents/people/$(incoming().tenantId)) &&
+        get(/databases/$(database)/documents/people/$(incoming().tenantId)).data.companyId == incoming().companyId;
+      allow update: if isVerifiedUser() &&
+        isValidId(leaseId) &&
+        isValidLease(incoming()) &&
+        incoming().companyId == existing().companyId &&
+        incoming().condominiumId == existing().condominiumId &&
+        incoming().unitType == existing().unitType &&
+        incoming().unitId == existing().unitId &&
+        incoming().tenantId == existing().tenantId &&
+        incoming().createdBy == existing().createdBy &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        canManageTenantOperations(existing().companyId) &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'contractCode', 'ownerId', 'ownerName', 'startDate', 'endDate',
+          'monthlyRent', 'depositAmount', 'currency', 'paymentDay', 'status', 'notes', 'updatedAt'
+        ]);
+      allow delete: if isValidId(leaseId) && canManageCompany(existing().companyId);
+    }
+
+    // PHASE 3 FINANCIAL VALIDATION HELPERS
+    function canManageFinance(companyId) {
+      return isSuperAdmin() ||
+        (belongsToCompany(companyId) && currentUserData().role in ['company_admin', 'condo_manager', 'finance_director']);
+    }
+
+    function isValidBankAccount(data) {
+      return data.keys().hasAll(['companyId', 'name', 'accountType', 'currency', 'initialBalance', 'currentBalance', 'status', 'createdBy', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['companyId', 'condominiumId', 'name', 'bankName', 'accountNumber', 'iban', 'accountType', 'currency', 'initialBalance', 'currentBalance', 'status', 'createdBy', 'createdAt', 'updatedAt']) &&
+        isValidId(data.companyId) &&
+        isOptionalString(data, 'condominiumId', 128) &&
+        data.name is string && data.name.size() >= 2 && data.name.size() <= 120 &&
+        isOptionalString(data, 'bankName', 120) &&
+        isOptionalString(data, 'accountNumber', 60) &&
+        isOptionalString(data, 'iban', 60) &&
+        data.accountType in ['bank', 'cash'] &&
+        data.currency in ['AOA', 'USD', 'EUR'] &&
+        data.initialBalance is number && data.initialBalance >= -10000000000 && data.initialBalance <= 10000000000 &&
+        data.currentBalance is number && data.currentBalance >= -10000000000 && data.currentBalance <= 10000000000 &&
+        data.status in ['active', 'inactive'] &&
+        isValidId(data.createdBy) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidCharge(data) {
+      return data.keys().hasAll(['companyId', 'condominiumId', 'unitType', 'unitId', 'unitLabel', 'referenceCode', 'chargeType', 'billingPeriod', 'amount', 'paidAmount', 'currency', 'dueDate', 'status', 'createdBy', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['companyId', 'condominiumId', 'unitType', 'unitId', 'unitLabel', 'payerName', 'payerUid', 'referenceCode', 'chargeType', 'billingPeriod', 'description', 'amount', 'paidAmount', 'discountAmount', 'currency', 'dueDate', 'status', 'createdBy', 'createdAt', 'updatedAt']) &&
+        isValidId(data.companyId) &&
+        isValidId(data.condominiumId) &&
+        data.unitType in ['apartment', 'villa'] &&
+        isValidId(data.unitId) &&
+        data.unitLabel is string && data.unitLabel.size() >= 1 && data.unitLabel.size() <= 80 &&
+        isOptionalString(data, 'payerName', 140) &&
+        isOptionalString(data, 'payerUid', 128) &&
+        data.referenceCode is string && data.referenceCode.size() >= 2 && data.referenceCode.size() <= 50 &&
+        data.chargeType in ['quota', 'extraordinary', 'fine', 'service', 'reservation', 'other'] &&
+        data.billingPeriod is string && data.billingPeriod.size() >= 4 && data.billingPeriod.size() <= 12 &&
+        isOptionalString(data, 'description', 240) &&
+        data.amount is number && data.amount >= 0 && data.amount <= 1000000000 &&
+        data.paidAmount is number && data.paidAmount >= 0 && data.paidAmount <= 1000000000 &&
+        (!('discountAmount' in data) || (data.discountAmount is number && data.discountAmount >= 0 && data.discountAmount <= 1000000000)) &&
+        data.currency in ['AOA', 'USD', 'EUR'] &&
+        data.dueDate is string && data.dueDate.size() >= 4 && data.dueDate.size() <= 20 &&
+        data.status in ['pending', 'partial', 'paid', 'overdue', 'cancelled'] &&
+        isValidId(data.createdBy) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidPayment(data) {
+      return data.keys().hasAll(['companyId', 'condominiumId', 'chargeId', 'amount', 'currency', 'method', 'paymentDate', 'referenceCode', 'status', 'createdBy', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['companyId', 'condominiumId', 'chargeId', 'chargeRef', 'unitLabel', 'payerName', 'payerUid', 'bankAccountId', 'amount', 'currency', 'method', 'paymentDate', 'referenceCode', 'receiptNumber', 'proofReference', 'notes', 'reversalReason', 'status', 'createdBy', 'createdAt', 'updatedAt']) &&
+        isValidId(data.companyId) &&
+        isValidId(data.condominiumId) &&
+        isValidId(data.chargeId) &&
+        isOptionalString(data, 'chargeRef', 50) &&
+        isOptionalString(data, 'unitLabel', 80) &&
+        isOptionalString(data, 'payerName', 140) &&
+        isOptionalString(data, 'payerUid', 128) &&
+        isOptionalString(data, 'bankAccountId', 128) &&
+        data.amount is number && data.amount > 0 && data.amount <= 1000000000 &&
+        data.currency in ['AOA', 'USD', 'EUR'] &&
+        data.method in ['multicaixa_express', 'bank_transfer', 'payment_reference', 'deposit', 'in_person', 'other'] &&
+        data.paymentDate is string && data.paymentDate.size() >= 4 && data.paymentDate.size() <= 20 &&
+        data.referenceCode is string && data.referenceCode.size() >= 2 && data.referenceCode.size() <= 60 &&
+        isOptionalString(data, 'receiptNumber', 50) &&
+        isOptionalString(data, 'proofReference', 180) &&
+        isOptionalString(data, 'notes', 500) &&
+        isOptionalString(data, 'reversalReason', 300) &&
+        data.status in ['pending', 'processing', 'confirmed', 'failed', 'cancelled', 'reversed'] &&
+        isValidId(data.createdBy) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidExpense(data) {
+      return data.keys().hasAll(['companyId', 'condominiumId', 'category', 'description', 'amount', 'currency', 'expenseDate', 'status', 'createdBy', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['companyId', 'condominiumId', 'category', 'description', 'supplierName', 'amount', 'currency', 'expenseDate', 'dueDate', 'bankAccountId', 'documentRef', 'status', 'createdBy', 'createdAt', 'updatedAt']) &&
+        isValidId(data.companyId) &&
+        isValidId(data.condominiumId) &&
+        data.category in ['water', 'electricity', 'security', 'cleaning', 'gardening', 'maintenance', 'fuel', 'salaries', 'internet', 'insurance', 'taxes', 'other'] &&
+        data.description is string && data.description.size() >= 2 && data.description.size() <= 220 &&
+        isOptionalString(data, 'supplierName', 140) &&
+        data.amount is number && data.amount > 0 && data.amount <= 1000000000 &&
+        data.currency in ['AOA', 'USD', 'EUR'] &&
+        data.expenseDate is string && data.expenseDate.size() >= 4 && data.expenseDate.size() <= 20 &&
+        isOptionalString(data, 'dueDate', 20) &&
+        isOptionalString(data, 'bankAccountId', 128) &&
+        isOptionalString(data, 'documentRef', 80) &&
+        data.status in ['pending', 'paid', 'cancelled'] &&
+        isValidId(data.createdBy) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidTreasuryTransaction(data) {
+      return data.keys().hasAll(['companyId', 'bankAccountId', 'txType', 'description', 'amount', 'currency', 'txDate', 'createdBy', 'createdAt']) &&
+        data.keys().hasOnly(['companyId', 'condominiumId', 'bankAccountId', 'bankAccountName', 'txType', 'category', 'referenceCode', 'description', 'amount', 'currency', 'txDate', 'relatedEntityType', 'relatedEntityId', 'createdBy', 'createdAt']) &&
+        isValidId(data.companyId) &&
+        isOptionalString(data, 'condominiumId', 128) &&
+        isValidId(data.bankAccountId) &&
+        isOptionalString(data, 'bankAccountName', 120) &&
+        data.txType in ['income', 'expense', 'reversal'] &&
+        isOptionalString(data, 'category', 60) &&
+        isOptionalString(data, 'referenceCode', 60) &&
+        data.description is string && data.description.size() >= 2 && data.description.size() <= 240 &&
+        data.amount is number && data.amount > 0 && data.amount <= 1000000000 &&
+        data.currency in ['AOA', 'USD', 'EUR'] &&
+        data.txDate is string && data.txDate.size() >= 4 && data.txDate.size() <= 20 &&
+        isOptionalString(data, 'relatedEntityType', 40) &&
+        isOptionalString(data, 'relatedEntityId', 128) &&
+        isValidId(data.createdBy) &&
+        data.createdAt is timestamp;
+    }
+
+    // BANK ACCOUNTS
+    match /bank_accounts/{accountId} {
+      allow get: if isValidId(accountId) && canManageFinance(existing().companyId);
+      allow list: if isSignedIn() && (
+        isSuperAdmin() ||
+        (hasActiveProfile() && currentUserData().role in ['company_admin', 'condo_manager', 'finance_director'] && existing().companyId == currentUserData().companyId)
+      );
+      allow create: if isVerifiedUser() &&
+        isValidId(accountId) &&
+        isValidBankAccount(incoming()) &&
+        incoming().createdBy == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        canManageFinance(incoming().companyId) &&
+        exists(/databases/$(database)/documents/companies/$(incoming().companyId));
+      allow update: if isVerifiedUser() &&
+        isValidId(accountId) &&
+        isValidBankAccount(incoming()) &&
+        incoming().companyId == existing().companyId &&
+        incoming().createdBy == existing().createdBy &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        canManageFinance(existing().companyId) &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'name', 'bankName', 'accountNumber', 'iban', 'currentBalance', 'status', 'updatedAt'
+        ]);
+      allow delete: if isValidId(accountId) && canManageCompany(existing().companyId);
+    }
+
+    // CHARGES (Quotas, fees, receivables)
+    match /charges/{chargeId} {
+      allow get: if isValidId(chargeId) && (canManageTenantOperations(existing().companyId) || (isSignedIn() && existing().payerUid == request.auth.uid));
+      allow list: if isSignedIn() && (
+        isSuperAdmin() ||
+        (hasActiveProfile() && currentUserData().role in ['company_admin', 'condo_manager', 'finance_director', 'admin_staff'] && existing().companyId == currentUserData().companyId) ||
+        existing().payerUid == request.auth.uid
+      );
+      allow create: if isVerifiedUser() &&
+        isValidId(chargeId) &&
+        isValidCharge(incoming()) &&
+        incoming().createdBy == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        canManageFinance(incoming().companyId) &&
+        exists(/databases/$(database)/documents/condominiums/$(incoming().condominiumId)) &&
+        get(/databases/$(database)/documents/condominiums/$(incoming().condominiumId)).data.companyId == incoming().companyId;
+      allow update: if isVerifiedUser() &&
+        isValidId(chargeId) &&
+        isValidCharge(incoming()) &&
+        incoming().companyId == existing().companyId &&
+        incoming().condominiumId == existing().condominiumId &&
+        incoming().unitType == existing().unitType &&
+        incoming().unitId == existing().unitId &&
+        incoming().createdBy == existing().createdBy &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        canManageFinance(existing().companyId) &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'payerName', 'payerUid', 'description', 'amount', 'paidAmount', 'discountAmount', 'dueDate', 'status', 'updatedAt'
+        ]);
+      allow delete: if isValidId(chargeId) && canManageCompany(existing().companyId) && existing().paidAmount == 0;
+    }
+
+    // PAYMENTS (Confirmed payments cannot be deleted — only reversed with audit trail)
+    match /payments/{paymentId} {
+      allow get: if isValidId(paymentId) && (canManageTenantOperations(existing().companyId) || (isSignedIn() && existing().payerUid == request.auth.uid));
+      allow list: if isSignedIn() && (
+        isSuperAdmin() ||
+        (hasActiveProfile() && currentUserData().role in ['company_admin', 'condo_manager', 'finance_director', 'admin_staff'] && existing().companyId == currentUserData().companyId) ||
+        existing().payerUid == request.auth.uid
+      );
+      allow create: if isVerifiedUser() &&
+        isValidId(paymentId) &&
+        isValidPayment(incoming()) &&
+        incoming().createdBy == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        canManageFinance(incoming().companyId) &&
+        exists(/databases/$(database)/documents/charges/$(incoming().chargeId)) &&
+        get(/databases/$(database)/documents/charges/$(incoming().chargeId)).data.companyId == incoming().companyId;
+      allow update: if isVerifiedUser() &&
+        isValidId(paymentId) &&
+        isValidPayment(incoming()) &&
+        incoming().companyId == existing().companyId &&
+        incoming().condominiumId == existing().condominiumId &&
+        incoming().chargeId == existing().chargeId &&
+        incoming().amount == existing().amount &&
+        incoming().createdBy == existing().createdBy &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        canManageFinance(existing().companyId) &&
+        existing().status != 'reversed' &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'status', 'bankAccountId', 'receiptNumber', 'proofReference', 'notes', 'reversalReason', 'updatedAt'
+        ]);
+      allow delete: if false;
+    }
+
+    // EXPENSES
+    match /expenses/{expenseId} {
+      allow get: if isValidId(expenseId) && canManageTenantOperations(existing().companyId);
+      allow list: if isSignedIn() && (
+        isSuperAdmin() ||
+        (hasActiveProfile() && currentUserData().role in ['company_admin', 'condo_manager', 'finance_director', 'admin_staff'] && existing().companyId == currentUserData().companyId)
+      );
+      allow create: if isVerifiedUser() &&
+        isValidId(expenseId) &&
+        isValidExpense(incoming()) &&
+        incoming().createdBy == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        canManageFinance(incoming().companyId) &&
+        exists(/databases/$(database)/documents/condominiums/$(incoming().condominiumId)) &&
+        get(/databases/$(database)/documents/condominiums/$(incoming().condominiumId)).data.companyId == incoming().companyId;
+      allow update: if isVerifiedUser() &&
+        isValidId(expenseId) &&
+        isValidExpense(incoming()) &&
+        incoming().companyId == existing().companyId &&
+        incoming().condominiumId == existing().condominiumId &&
+        incoming().createdBy == existing().createdBy &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        canManageFinance(existing().companyId) &&
+        existing().status != 'paid' &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'category', 'description', 'supplierName', 'amount', 'dueDate', 'bankAccountId', 'documentRef', 'status', 'updatedAt'
+        ]);
+      allow delete: if isValidId(expenseId) && canManageCompany(existing().companyId) && existing().status == 'pending';
+    }
+
+    // TREASURY TRANSACTIONS (Strictly append-only, immutable ledger)
+    match /treasury_transactions/{txId} {
+      allow get: if isValidId(txId) && canManageFinance(existing().companyId);
+      allow list: if isSignedIn() && (
+        isSuperAdmin() ||
+        (hasActiveProfile() && currentUserData().role in ['company_admin', 'condo_manager', 'finance_director'] && existing().companyId == currentUserData().companyId)
+      );
+      allow create: if isVerifiedUser() &&
+        isValidId(txId) &&
+        isValidTreasuryTransaction(incoming()) &&
+        incoming().createdBy == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        canManageFinance(incoming().companyId) &&
+        exists(/databases/$(database)/documents/bank_accounts/$(incoming().bankAccountId)) &&
+        get(/databases/$(database)/documents/bank_accounts/$(incoming().bankAccountId)).data.companyId == incoming().companyId;
+      allow update, delete: if false;
+    }
+
+    // PHASE 4 SECURITY, GATEHOUSE & MAINTENANCE VALIDATION HELPERS
+    function canManageSecurity(companyId) {
+      return isSuperAdmin() ||
+        (belongsToCompany(companyId) && currentUserData().role in ['company_admin', 'condo_manager', 'admin_staff', 'doorman', 'security']);
+    }
+
+    function canManageMaintenance(companyId) {
+      return isSuperAdmin() ||
+        (belongsToCompany(companyId) && currentUserData().role in ['company_admin', 'condo_manager', 'admin_staff', 'finance_director', 'service_provider', 'doorman', 'security']);
+    }
+
+    function isValidVisitor(data) {
+      return data.keys().hasAll(['companyId', 'condominiumId', 'unitLabel', 'visitorName', 'visitType', 'expectedDate', 'status', 'createdBy', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['companyId', 'condominiumId', 'unitLabel', 'hostName', 'visitorName', 'documentNumber', 'phone', 'vehiclePlate', 'visitType', 'expectedDate', 'checkInTime', 'checkOutTime', 'gateNote', 'status', 'createdBy', 'createdAt', 'updatedAt']) &&
+        isValidId(data.companyId) &&
+        isValidId(data.condominiumId) &&
+        data.unitLabel is string && data.unitLabel.size() >= 1 && data.unitLabel.size() <= 80 &&
+        isOptionalString(data, 'hostName', 140) &&
+        data.visitorName is string && data.visitorName.size() >= 2 && data.visitorName.size() <= 140 &&
+        isOptionalString(data, 'documentNumber', 50) &&
+        isOptionalString(data, 'phone', 40) &&
+        isOptionalString(data, 'vehiclePlate', 30) &&
+        data.visitType in ['guest', 'service_provider', 'delivery', 'contractor', 'official'] &&
+        data.expectedDate is string && data.expectedDate.size() >= 4 && data.expectedDate.size() <= 20 &&
+        isOptionalString(data, 'checkInTime', 40) &&
+        isOptionalString(data, 'checkOutTime', 40) &&
+        isOptionalString(data, 'gateNote', 300) &&
+        data.status in ['scheduled', 'checked_in', 'checked_out', 'cancelled', 'blocked'] &&
+        isValidId(data.createdBy) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidVehicle(data) {
+      return data.keys().hasAll(['companyId', 'condominiumId', 'unitLabel', 'plateNumber', 'brandModel', 'status', 'createdBy', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['companyId', 'condominiumId', 'unitLabel', 'ownerName', 'plateNumber', 'brandModel', 'color', 'parkingSpot', 'tagCode', 'status', 'createdBy', 'createdAt', 'updatedAt']) &&
+        isValidId(data.companyId) &&
+        isValidId(data.condominiumId) &&
+        data.unitLabel is string && data.unitLabel.size() >= 1 && data.unitLabel.size() <= 80 &&
+        isOptionalString(data, 'ownerName', 140) &&
+        data.plateNumber is string && data.plateNumber.size() >= 2 && data.plateNumber.size() <= 30 &&
+        data.brandModel is string && data.brandModel.size() >= 2 && data.brandModel.size() <= 100 &&
+        isOptionalString(data, 'color', 40) &&
+        isOptionalString(data, 'parkingSpot', 40) &&
+        isOptionalString(data, 'tagCode', 40) &&
+        data.status in ['active', 'inactive'] &&
+        isValidId(data.createdBy) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidSecurityIncident(data) {
+      return data.keys().hasAll(['companyId', 'condominiumId', 'title', 'category', 'severity', 'incidentDate', 'description', 'status', 'createdBy', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['companyId', 'condominiumId', 'title', 'category', 'severity', 'location', 'incidentDate', 'description', 'reportedByName', 'resolutionNote', 'status', 'createdBy', 'createdAt', 'updatedAt']) &&
+        isValidId(data.companyId) &&
+        isValidId(data.condominiumId) &&
+        data.title is string && data.title.size() >= 2 && data.title.size() <= 160 &&
+        data.category in ['access_breach', 'noise', 'parking', 'suspicious_activity', 'vandalism', 'emergency', 'other'] &&
+        data.severity in ['low', 'medium', 'high', 'critical'] &&
+        isOptionalString(data, 'location', 140) &&
+        data.incidentDate is string && data.incidentDate.size() >= 4 && data.incidentDate.size() <= 20 &&
+        data.description is string && data.description.size() >= 5 && data.description.size() <= 1000 &&
+        isOptionalString(data, 'reportedByName', 120) &&
+        isOptionalString(data, 'resolutionNote', 600) &&
+        data.status in ['open', 'investigating', 'resolved', 'closed'] &&
+        isValidId(data.createdBy) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidMaintenanceOrder(data) {
+      return data.keys().hasAll(['companyId', 'condominiumId', 'code', 'title', 'category', 'priority', 'currency', 'status', 'createdBy', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['companyId', 'condominiumId', 'code', 'title', 'description', 'category', 'priority', 'location', 'assignedToName', 'scheduledDate', 'completedDate', 'estimatedCost', 'actualCost', 'currency', 'preventivePlanId', 'resolutionNote', 'status', 'createdBy', 'createdAt', 'updatedAt']) &&
+        isValidId(data.companyId) &&
+        isValidId(data.condominiumId) &&
+        data.code is string && data.code.size() >= 2 && data.code.size() <= 40 &&
+        data.title is string && data.title.size() >= 2 && data.title.size() <= 160 &&
+        isOptionalString(data, 'description', 1000) &&
+        data.category in ['electrical', 'plumbing', 'elevator', 'generator', 'pool', 'garden', 'structure', 'security_system', 'cleaning', 'other'] &&
+        data.priority in ['low', 'medium', 'high', 'urgent'] &&
+        isOptionalString(data, 'location', 140) &&
+        isOptionalString(data, 'assignedToName', 140) &&
+        isOptionalString(data, 'scheduledDate', 20) &&
+        isOptionalString(data, 'completedDate', 20) &&
+        (!('estimatedCost' in data) || (data.estimatedCost is number && data.estimatedCost >= 0 && data.estimatedCost <= 1000000000)) &&
+        (!('actualCost' in data) || (data.actualCost is number && data.actualCost >= 0 && data.actualCost <= 1000000000)) &&
+        data.currency in ['AOA', 'USD', 'EUR'] &&
+        isOptionalString(data, 'preventivePlanId', 128) &&
+        isOptionalString(data, 'resolutionNote', 600) &&
+        data.status in ['open', 'assigned', 'in_progress', 'waiting_parts', 'completed', 'cancelled'] &&
+        isValidId(data.createdBy) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidPreventivePlan(data) {
+      return data.keys().hasAll(['companyId', 'condominiumId', 'assetName', 'category', 'frequency', 'nextDueDate', 'currency', 'status', 'createdBy', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['companyId', 'condominiumId', 'assetName', 'category', 'frequency', 'nextDueDate', 'lastExecutedDate', 'responsibleName', 'estimatedCost', 'currency', 'checklistNote', 'status', 'createdBy', 'createdAt', 'updatedAt']) &&
+        isValidId(data.companyId) &&
+        isValidId(data.condominiumId) &&
+        data.assetName is string && data.assetName.size() >= 2 && data.assetName.size() <= 140 &&
+        data.category in ['electrical', 'plumbing', 'elevator', 'generator', 'pool', 'garden', 'structure', 'security_system', 'cleaning', 'other'] &&
+        data.frequency in ['weekly', 'monthly', 'quarterly', 'semiannual', 'annual'] &&
+        data.nextDueDate is string && data.nextDueDate.size() >= 4 && data.nextDueDate.size() <= 20 &&
+        isOptionalString(data, 'lastExecutedDate', 20) &&
+        isOptionalString(data, 'responsibleName', 140) &&
+        (!('estimatedCost' in data) || (data.estimatedCost is number && data.estimatedCost >= 0 && data.estimatedCost <= 1000000000)) &&
+        data.currency in ['AOA', 'USD', 'EUR'] &&
+        isOptionalString(data, 'checklistNote', 600) &&
+        data.status in ['active', 'paused'] &&
+        isValidId(data.createdBy) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    // VISITORS (Gatehouse access control)
+    match /visitors/{visitorId} {
+      allow get: if isValidId(visitorId) && canManageSecurity(existing().companyId);
+      allow list: if isSignedIn() && (
+        isSuperAdmin() ||
+        (hasActiveProfile() && currentUserData().role in ['company_admin', 'condo_manager', 'admin_staff', 'doorman', 'security'] && existing().companyId == currentUserData().companyId)
+      );
+      allow create: if isVerifiedUser() &&
+        isValidId(visitorId) &&
+        isValidVisitor(incoming()) &&
+        incoming().createdBy == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        canManageSecurity(incoming().companyId) &&
+        exists(/databases/$(database)/documents/condominiums/$(incoming().condominiumId)) &&
+        get(/databases/$(database)/documents/condominiums/$(incoming().condominiumId)).data.companyId == incoming().companyId;
+      allow update: if isVerifiedUser() &&
+        isValidId(visitorId) &&
+        isValidVisitor(incoming()) &&
+        incoming().companyId == existing().companyId &&
+        incoming().condominiumId == existing().condominiumId &&
+        incoming().createdBy == existing().createdBy &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        canManageSecurity(existing().companyId) &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'checkInTime', 'checkOutTime', 'gateNote', 'vehiclePlate', 'status', 'updatedAt'
+        ]);
+      allow delete: if isValidId(visitorId) && canManageCompany(existing().companyId);
+    }
+
+    // VEHICLES (Authorized parking registry)
+    match /vehicles/{vehicleId} {
+      allow get: if isValidId(vehicleId) && (
+        canManageSecurity(existing().companyId) ||
+        (isSignedIn() && existing().createdBy == request.auth.uid)
+      );
+      allow list: if isSignedIn() && (
+        isSuperAdmin() ||
+        (hasActiveProfile() && currentUserData().role in ['company_admin', 'condo_manager', 'admin_staff', 'doorman', 'security'] && existing().companyId == currentUserData().companyId) ||
+        existing().createdBy == request.auth.uid
+      );
+      allow create: if isVerifiedUser() &&
+        isValidId(vehicleId) &&
+        isValidVehicle(incoming()) &&
+        incoming().createdBy == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        (canManageSecurity(incoming().companyId) || belongsToCompany(incoming().companyId)) &&
+        exists(/databases/$(database)/documents/condominiums/$(incoming().condominiumId)) &&
+        get(/databases/$(database)/documents/condominiums/$(incoming().condominiumId)).data.companyId == incoming().companyId;
+      allow update: if isVerifiedUser() &&
+        isValidId(vehicleId) &&
+        isValidVehicle(incoming()) &&
+        incoming().companyId == existing().companyId &&
+        incoming().condominiumId == existing().condominiumId &&
+        incoming().createdBy == existing().createdBy &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        canManageSecurity(existing().companyId) &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'unitLabel', 'ownerName', 'plateNumber', 'brandModel', 'color', 'parkingSpot', 'tagCode', 'status', 'updatedAt'
+        ]);
+      allow delete: if isValidId(vehicleId) && canManageCompany(existing().companyId);
+    }
+
+    // SECURITY INCIDENTS (No deletion — immutable occurrence record)
+    match /security_incidents/{incidentId} {
+      allow get: if isValidId(incidentId) && canManageSecurity(existing().companyId);
+      allow list: if isSignedIn() && (
+        isSuperAdmin() ||
+        (hasActiveProfile() && currentUserData().role in ['company_admin', 'condo_manager', 'admin_staff', 'doorman', 'security'] && existing().companyId == currentUserData().companyId)
+      );
+      allow create: if isVerifiedUser() &&
+        isValidId(incidentId) &&
+        isValidSecurityIncident(incoming()) &&
+        incoming().createdBy == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        canManageSecurity(incoming().companyId) &&
+        exists(/databases/$(database)/documents/condominiums/$(incoming().condominiumId)) &&
+        get(/databases/$(database)/documents/condominiums/$(incoming().condominiumId)).data.companyId == incoming().companyId;
+      allow update: if isVerifiedUser() &&
+        isValidId(incidentId) &&
+        isValidSecurityIncident(incoming()) &&
+        incoming().companyId == existing().companyId &&
+        incoming().condominiumId == existing().condominiumId &&
+        incoming().createdBy == existing().createdBy &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        canManageSecurity(existing().companyId) &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'severity', 'resolutionNote', 'status', 'updatedAt'
+        ]);
+      allow delete: if false;
+    }
+
+    // MAINTENANCE ORDERS
+    match /maintenance_orders/{orderId} {
+      allow get: if isValidId(orderId) && canManageMaintenance(existing().companyId);
+      allow list: if isSignedIn() && (
+        isSuperAdmin() ||
+        (hasActiveProfile() && currentUserData().role in ['company_admin', 'condo_manager', 'admin_staff', 'finance_director', 'service_provider', 'doorman', 'security'] && existing().companyId == currentUserData().companyId)
+      );
+      allow create: if isVerifiedUser() &&
+        isValidId(orderId) &&
+        isValidMaintenanceOrder(incoming()) &&
+        incoming().createdBy == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        canManageMaintenance(incoming().companyId) &&
+        exists(/databases/$(database)/documents/condominiums/$(incoming().condominiumId)) &&
+        get(/databases/$(database)/documents/condominiums/$(incoming().condominiumId)).data.companyId == incoming().companyId;
+      allow update: if isVerifiedUser() &&
+        isValidId(orderId) &&
+        isValidMaintenanceOrder(incoming()) &&
+        incoming().companyId == existing().companyId &&
+        incoming().condominiumId == existing().condominiumId &&
+        incoming().createdBy == existing().createdBy &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        canManageMaintenance(existing().companyId) &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'title', 'description', 'priority', 'location', 'assignedToName', 'scheduledDate',
+          'completedDate', 'estimatedCost', 'actualCost', 'resolutionNote', 'status', 'updatedAt'
+        ]);
+      allow delete: if isValidId(orderId) && canManageCompany(existing().companyId) && existing().status in ['open', 'cancelled'];
+    }
+
+    // PREVENTIVE PLANS
+    match /preventive_plans/{planId} {
+      allow get: if isValidId(planId) && canManageMaintenance(existing().companyId);
+      allow list: if isSignedIn() && (
+        isSuperAdmin() ||
+        (hasActiveProfile() && currentUserData().role in ['company_admin', 'condo_manager', 'admin_staff', 'finance_director', 'service_provider', 'doorman', 'security'] && existing().companyId == currentUserData().companyId)
+      );
+      allow create: if isVerifiedUser() &&
+        isValidId(planId) &&
+        isValidPreventivePlan(incoming()) &&
+        incoming().createdBy == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        canManageTenantOperations(incoming().companyId) &&
+        exists(/databases/$(database)/documents/condominiums/$(incoming().condominiumId)) &&
+        get(/databases/$(database)/documents/condominiums/$(incoming().condominiumId)).data.companyId == incoming().companyId;
+      allow update: if isVerifiedUser() &&
+        isValidId(planId) &&
+        isValidPreventivePlan(incoming()) &&
+        incoming().companyId == existing().companyId &&
+        incoming().condominiumId == existing().condominiumId &&
+        incoming().createdBy == existing().createdBy &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        canManageTenantOperations(existing().companyId) &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'assetName', 'category', 'frequency', 'nextDueDate', 'lastExecutedDate',
+          'responsibleName', 'estimatedCost', 'checklistNote', 'status', 'updatedAt'
+        ]);
+      allow delete: if isValidId(planId) && canManageCompany(existing().companyId);
+    }
+
+    // PHASE 5 RESIDENT PORTAL & COMMUNICATION VALIDATION HELPERS
+    function isValidAnnouncement(data) {
+      return data.keys().hasAll(['companyId', 'condominiumId', 'title', 'category', 'priority', 'content', 'publishDate', 'pinned', 'status', 'createdBy', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['companyId', 'condominiumId', 'title', 'category', 'priority', 'content', 'publishDate', 'expiresAt', 'authorName', 'pinned', 'status', 'createdBy', 'createdAt', 'updatedAt']) &&
+        isValidId(data.companyId) &&
+        isValidId(data.condominiumId) &&
+        data.title is string && data.title.size() >= 2 && data.title.size() <= 160 &&
+        data.category in ['notice', 'assembly', 'maintenance', 'finance', 'security', 'event'] &&
+        data.priority in ['normal', 'important', 'urgent'] &&
+        data.content is string && data.content.size() >= 5 && data.content.size() <= 2000 &&
+        data.publishDate is string && data.publishDate.size() >= 4 && data.publishDate.size() <= 20 &&
+        isOptionalString(data, 'expiresAt', 20) &&
+        isOptionalString(data, 'authorName', 120) &&
+        data.pinned is bool &&
+        data.status in ['published', 'archived'] &&
+        isValidId(data.createdBy) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidCommonArea(data) {
+      return data.keys().hasAll(['companyId', 'condominiumId', 'name', 'capacity', 'hourlyRate', 'currency', 'status', 'createdBy', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['companyId', 'condominiumId', 'name', 'capacity', 'hourlyRate', 'currency', 'openHours', 'rulesNote', 'status', 'createdBy', 'createdAt', 'updatedAt']) &&
+        isValidId(data.companyId) &&
+        isValidId(data.condominiumId) &&
+        data.name is string && data.name.size() >= 2 && data.name.size() <= 120 &&
+        data.capacity is number && data.capacity >= 1 && data.capacity <= 5000 &&
+        data.hourlyRate is number && data.hourlyRate >= 0 && data.hourlyRate <= 100000000 &&
+        data.currency in ['AOA', 'USD', 'EUR'] &&
+        isOptionalString(data, 'openHours', 80) &&
+        isOptionalString(data, 'rulesNote', 600) &&
+        data.status in ['available', 'maintenance', 'inactive'] &&
+        isValidId(data.createdBy) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidReservation(data) {
+      return data.keys().hasAll(['companyId', 'condominiumId', 'areaId', 'areaName', 'unitLabel', 'residentName', 'reservationDate', 'startTime', 'endTime', 'feeAmount', 'currency', 'status', 'createdBy', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['companyId', 'condominiumId', 'areaId', 'areaName', 'unitLabel', 'residentName', 'reservationDate', 'startTime', 'endTime', 'guestsCount', 'feeAmount', 'currency', 'notes', 'status', 'createdBy', 'createdAt', 'updatedAt']) &&
+        isValidId(data.companyId) &&
+        isValidId(data.condominiumId) &&
+        isValidId(data.areaId) &&
+        data.areaName is string && data.areaName.size() >= 2 && data.areaName.size() <= 120 &&
+        data.unitLabel is string && data.unitLabel.size() >= 1 && data.unitLabel.size() <= 80 &&
+        data.residentName is string && data.residentName.size() >= 2 && data.residentName.size() <= 140 &&
+        data.reservationDate is string && data.reservationDate.size() >= 4 && data.reservationDate.size() <= 20 &&
+        data.startTime is string && data.startTime.size() >= 4 && data.startTime.size() <= 10 &&
+        data.endTime is string && data.endTime.size() >= 4 && data.endTime.size() <= 10 &&
+        (!('guestsCount' in data) || (data.guestsCount is number && data.guestsCount >= 1 && data.guestsCount <= 5000)) &&
+        data.feeAmount is number && data.feeAmount >= 0 && data.feeAmount <= 100000000 &&
+        data.currency in ['AOA', 'USD', 'EUR'] &&
+        isOptionalString(data, 'notes', 400) &&
+        data.status in ['pending', 'approved', 'rejected', 'cancelled'] &&
+        isValidId(data.createdBy) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidResidentRequest(data) {
+      return data.keys().hasAll(['companyId', 'condominiumId', 'code', 'unitLabel', 'requesterName', 'type', 'subject', 'description', 'status', 'createdBy', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['companyId', 'condominiumId', 'code', 'unitLabel', 'requesterName', 'type', 'subject', 'description', 'responseNote', 'status', 'createdBy', 'createdAt', 'updatedAt']) &&
+        isValidId(data.companyId) &&
+        isValidId(data.condominiumId) &&
+        data.code is string && data.code.size() >= 2 && data.code.size() <= 40 &&
+        data.unitLabel is string && data.unitLabel.size() >= 1 && data.unitLabel.size() <= 80 &&
+        data.requesterName is string && data.requesterName.size() >= 2 && data.requesterName.size() <= 140 &&
+        data.type in ['complaint', 'suggestion', 'maintenance', 'finance', 'document', 'other'] &&
+        data.subject is string && data.subject.size() >= 2 && data.subject.size() <= 160 &&
+        data.description is string && data.description.size() >= 5 && data.description.size() <= 1200 &&
+        isOptionalString(data, 'responseNote', 800) &&
+        data.status in ['open', 'in_review', 'resolved', 'closed'] &&
+        isValidId(data.createdBy) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidPoll(data) {
+      return data.keys().hasAll(['companyId', 'condominiumId', 'title', 'closingDate', 'options', 'voteCounts', 'voterIds', 'status', 'createdBy', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['companyId', 'condominiumId', 'title', 'description', 'closingDate', 'options', 'voteCounts', 'voterIds', 'status', 'createdBy', 'createdAt', 'updatedAt']) &&
+        isValidId(data.companyId) &&
+        isValidId(data.condominiumId) &&
+        data.title is string && data.title.size() >= 2 && data.title.size() <= 160 &&
+        isOptionalString(data, 'description', 800) &&
+        data.closingDate is string && data.closingDate.size() >= 4 && data.closingDate.size() <= 20 &&
+        data.options is list && data.options.size() >= 2 && data.options.size() <= 6 &&
+        data.voteCounts is list && data.voteCounts.size() == data.options.size() &&
+        data.voterIds is list && data.voterIds.size() <= 5000 &&
+        data.status in ['open', 'closed'] &&
+        isValidId(data.createdBy) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    // ANNOUNCEMENTS
+    match /announcements/{announcementId} {
+      allow get: if isValidId(announcementId) && (isSuperAdmin() || belongsToCompany(existing().companyId));
+      allow list: if isSignedIn() && (isSuperAdmin() || (hasActiveProfile() && existing().companyId == currentUserData().companyId));
+      allow create: if isVerifiedUser() &&
+        isValidId(announcementId) &&
+        isValidAnnouncement(incoming()) &&
+        incoming().createdBy == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        canManageTenantOperations(incoming().companyId) &&
+        exists(/databases/$(database)/documents/condominiums/$(incoming().condominiumId)) &&
+        get(/databases/$(database)/documents/condominiums/$(incoming().condominiumId)).data.companyId == incoming().companyId;
+      allow update: if isVerifiedUser() &&
+        isValidId(announcementId) &&
+        isValidAnnouncement(incoming()) &&
+        incoming().companyId == existing().companyId &&
+        incoming().condominiumId == existing().condominiumId &&
+        incoming().createdBy == existing().createdBy &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        canManageTenantOperations(existing().companyId) &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['title', 'category', 'priority', 'content', 'expiresAt', 'pinned', 'status', 'updatedAt']);
+      allow delete: if isValidId(announcementId) && canManageCompany(existing().companyId);
+    }
+
+    // COMMON AREAS
+    match /common_areas/{areaId} {
+      allow get: if isValidId(areaId) && (isSuperAdmin() || belongsToCompany(existing().companyId));
+      allow list: if isSignedIn() && (isSuperAdmin() || (hasActiveProfile() && existing().companyId == currentUserData().companyId));
+      allow create: if isVerifiedUser() &&
+        isValidId(areaId) &&
+        isValidCommonArea(incoming()) &&
+        incoming().createdBy == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        canManageTenantOperations(incoming().companyId) &&
+        exists(/databases/$(database)/documents/condominiums/$(incoming().condominiumId)) &&
+        get(/databases/$(database)/documents/condominiums/$(incoming().condominiumId)).data.companyId == incoming().companyId;
+      allow update: if isVerifiedUser() &&
+        isValidId(areaId) &&
+        isValidCommonArea(incoming()) &&
+        incoming().companyId == existing().companyId &&
+        incoming().condominiumId == existing().condominiumId &&
+        incoming().createdBy == existing().createdBy &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        canManageTenantOperations(existing().companyId) &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['name', 'capacity', 'hourlyRate', 'openHours', 'rulesNote', 'status', 'updatedAt']);
+      allow delete: if isValidId(areaId) && canManageCompany(existing().companyId);
+    }
+
+    // RESERVATIONS
+    match /reservations/{reservationId} {
+      allow get: if isValidId(reservationId) && (isSuperAdmin() || belongsToCompany(existing().companyId));
+      allow list: if isSignedIn() && (isSuperAdmin() || (hasActiveProfile() && existing().companyId == currentUserData().companyId));
+      allow create: if isVerifiedUser() &&
+        isValidId(reservationId) &&
+        isValidReservation(incoming()) &&
+        incoming().createdBy == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        (isSuperAdmin() || belongsToCompany(incoming().companyId)) &&
+        exists(/databases/$(database)/documents/common_areas/$(incoming().areaId)) &&
+        get(/databases/$(database)/documents/common_areas/$(incoming().areaId)).data.companyId == incoming().companyId &&
+        (incoming().status == 'pending' || canManageTenantOperations(incoming().companyId));
+      allow update: if isVerifiedUser() &&
+        isValidId(reservationId) &&
+        isValidReservation(incoming()) &&
+        incoming().companyId == existing().companyId &&
+        incoming().condominiumId == existing().condominiumId &&
+        incoming().areaId == existing().areaId &&
+        incoming().createdBy == existing().createdBy &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          canManageTenantOperations(existing().companyId) ||
+          (existing().createdBy == request.auth.uid && incoming().status == 'cancelled')
+        ) &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['status', 'notes', 'updatedAt']);
+      allow delete: if isValidId(reservationId) && canManageCompany(existing().companyId);
+    }
+
+    // RESIDENT REQUESTS (No deletion — preserved history)
+    match /resident_requests/{requestId} {
+      allow get: if isValidId(requestId) && (
+        canManageTenantOperations(existing().companyId) ||
+        (isSignedIn() && existing().createdBy == request.auth.uid)
+      );
+      allow list: if isSignedIn() && (
+        isSuperAdmin() ||
+        (hasActiveProfile() && currentUserData().role in ['company_admin', 'condo_manager', 'admin_staff', 'finance_director'] && existing().companyId == currentUserData().companyId) ||
+        existing().createdBy == request.auth.uid
+      );
+      allow create: if isVerifiedUser() &&
+        isValidId(requestId) &&
+        isValidResidentRequest(incoming()) &&
+        incoming().createdBy == request.auth.uid &&
+        incoming().status == 'open' &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        (isSuperAdmin() || belongsToCompany(incoming().companyId)) &&
+        exists(/databases/$(database)/documents/condominiums/$(incoming().condominiumId)) &&
+        get(/databases/$(database)/documents/condominiums/$(incoming().condominiumId)).data.companyId == incoming().companyId;
+      allow update: if isVerifiedUser() &&
+        isValidId(requestId) &&
+        isValidResidentRequest(incoming()) &&
+        incoming().companyId == existing().companyId &&
+        incoming().condominiumId == existing().condominiumId &&
+        incoming().createdBy == existing().createdBy &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        canManageTenantOperations(existing().companyId) &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['status', 'responseNote', 'updatedAt']);
+      allow delete: if false;
+    }
+
+    // POLLS (Single vote per user enforced by rules)
+    match /polls/{pollId} {
+      allow get: if isValidId(pollId) && (isSuperAdmin() || belongsToCompany(existing().companyId));
+      allow list: if isSignedIn() && (isSuperAdmin() || (hasActiveProfile() && existing().companyId == currentUserData().companyId));
+      allow create: if isVerifiedUser() &&
+        isValidId(pollId) &&
+        isValidPoll(incoming()) &&
+        incoming().createdBy == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        canManageCompany(incoming().companyId) &&
+        exists(/databases/$(database)/documents/condominiums/$(incoming().condominiumId)) &&
+        get(/databases/$(database)/documents/condominiums/$(incoming().condominiumId)).data.companyId == incoming().companyId;
+      allow update: if isVerifiedUser() &&
+        isValidId(pollId) &&
+        isValidPoll(incoming()) &&
+        incoming().companyId == existing().companyId &&
+        incoming().condominiumId == existing().condominiumId &&
+        incoming().createdBy == existing().createdBy &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          (
+            canManageCompany(existing().companyId) &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'closingDate', 'updatedAt'])
+          ) ||
+          (
+            (isSuperAdmin() || belongsToCompany(existing().companyId)) &&
+            existing().status == 'open' &&
+            !(request.auth.uid in existing().voterIds) &&
+            request.auth.uid in incoming().voterIds &&
+            incoming().voterIds.size() == existing().voterIds.size() + 1 &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['voteCounts', 'voterIds', 'updatedAt'])
+          )
+        );
+      allow delete: if isValidId(pollId) && canManageCompany(existing().companyId);
+    }
+
+    // ==================================================
+    // RESIDENT PORTAL FULL-STACK COLLECTIONS (/morador)
+    // ==================================================
+
+    function isValidPaymentProofCreate(data) {
+      return data.keys().hasAll(['companyId', 'condominiumId', 'unitId', 'unitLabel', 'chargeId', 'chargeRef', 'paymentMethod', 'amount', 'currency', 'operationDate', 'bankName', 'transferReference', 'submittedBy', 'submittedByName', 'status', 'createdAt', 'updatedAt']) &&
+        isValidId(data.companyId) &&
+        isValidId(data.condominiumId) &&
+        isValidId(data.unitId) &&
+        isValidId(data.chargeId) &&
+        data.amount is number && data.amount > 0 && data.amount <= 1000000000 &&
+        data.currency in ['AOA', 'USD', 'EUR'] &&
+        data.paymentMethod in ['multicaixa_express', 'bank_transfer', 'payment_reference', 'deposit', 'in_person', 'other'] &&
+        data.bankName is string && data.bankName.size() <= 120 &&
+        data.transferReference is string && data.transferReference.size() <= 80 &&
+        isOptionalString(data, 'notes', 400) &&
+        isOptionalString(data, 'fileUrl', 1000) &&
+        isOptionalString(data, 'fileName', 140) &&
+        data.status == 'pending' &&
+        data.createdAt == request.time &&
+        data.updatedAt == request.time;
+    }
+
+    function isValidCommunityPostCreate(data) {
+      return data.keys().hasAll(['companyId', 'condominiumId', 'authorId', 'authorName', 'category', 'content', 'isOfficial', 'pinned', 'commentsDisabled', 'likedBy', 'reportedBy', 'commentsCount', 'status', 'createdAt', 'updatedAt']) &&
+        isValidId(data.companyId) &&
+        isValidId(data.condominiumId) &&
+        data.category in ['general', 'notice', 'event', 'security', 'maintenance', 'suggestion'] &&
+        isOptionalString(data, 'title', 140) &&
+        data.content is string && data.content.size() >= 1 && data.content.size() <= 2000 &&
+        isOptionalString(data, 'photoUrl', 1000) &&
+        isOptionalString(data, 'photoName', 120) &&
+        data.isOfficial is bool &&
+        data.pinned is bool &&
+        data.commentsDisabled is bool &&
+        data.likedBy is list && data.likedBy.size() == 0 &&
+        data.reportedBy is list && data.reportedBy.size() == 0 &&
+        data.commentsCount == 0 &&
+        data.status == 'active' &&
+        data.createdAt == request.time &&
+        data.updatedAt == request.time;
+    }
+
+    function isValidVisitorPassCreate(data) {
+      return data.keys().hasAll(['companyId', 'condominiumId', 'unitLabel', 'residentUid', 'residentName', 'visitorName', 'purpose', 'validDate', 'validUntil', 'usageType', 'maxUses', 'usedCount', 'token', 'status', 'createdAt', 'updatedAt']) &&
+        isValidId(data.companyId) &&
+        isValidId(data.condominiumId) &&
+        data.visitorName is string && data.visitorName.size() >= 2 && data.visitorName.size() <= 140 &&
+        data.purpose is string && data.purpose.size() <= 160 &&
+        data.usageType in ['single', 'multiple'] &&
+        data.maxUses is number && data.maxUses >= 1 && data.maxUses <= 50 &&
+        data.usedCount == 0 &&
+        data.token is string && data.token.size() >= 8 && data.token.size() <= 128 &&
+        data.status == 'active' &&
+        data.createdAt == request.time &&
+        data.updatedAt == request.time;
+    }
+
+    // MEMBERSHIPS (Multi-unit, multi-condominium binding with per-unit permissions)
+    match /memberships/{membershipId} {
+      allow get: if isValidId(membershipId) && (
+        canManageTenantOperations(existing().companyId) ||
+        (isSignedIn() && existing().userId == request.auth.uid)
+      );
+      allow list: if isSignedIn() && (
+        isSuperAdmin() ||
+        (hasActiveProfile() && currentUserData().role in ['company_admin', 'condo_manager', 'admin_staff', 'finance_director'] && existing().companyId == currentUserData().companyId) ||
+        existing().userId == request.auth.uid
+      );
+      allow create: if isSignedIn() && isValidId(membershipId) && (
+        canManageCompany(incoming().companyId) ||
+        (
+          isVerifiedUser() &&
+          belongsToCompany(incoming().companyId) &&
+          incoming().userId == request.auth.uid &&
+          incoming().status == 'active' &&
+          'acceptedInviteId' in currentUserData() &&
+          isValidId(currentUserData().acceptedInviteId) &&
+          exists(/databases/$(database)/documents/invitations/$(currentUserData().acceptedInviteId)) &&
+          get(/databases/$(database)/documents/invitations/$(currentUserData().acceptedInviteId)).data.email == request.auth.token.email.lower() &&
+          get(/databases/$(database)/documents/invitations/$(currentUserData().acceptedInviteId)).data.companyId == incoming().companyId &&
+          get(/databases/$(database)/documents/invitations/$(currentUserData().acceptedInviteId)).data.unitId == incoming().unitId
+        )
+      );
+      allow update: if isSignedIn() && isValidId(membershipId) && (
+        canManageCompany(existing().companyId) ||
+        (existing().userId == request.auth.uid && incoming().diff(existing()).affectedKeys().hasOnly(['updatedAt']))
+      );
+      allow delete: if isValidId(membershipId) && canManageCompany(existing().companyId);
+    }
+
+    // PAYMENT PROOFS (Resident submits pending proof; only finance/admin approves)
+    match /payment_proofs/{proofId} {
+      allow get: if isValidId(proofId) && (
+        canManageTenantOperations(existing().companyId) ||
+        (isSignedIn() && existing().submittedBy == request.auth.uid)
+      );
+      allow list: if isSignedIn() && (
+        isSuperAdmin() ||
+        (hasActiveProfile() && currentUserData().role in ['company_admin', 'condo_manager', 'finance_director', 'admin_staff'] && existing().companyId == currentUserData().companyId) ||
+        existing().submittedBy == request.auth.uid
+      );
+      allow create: if isSignedIn() && isValidId(proofId) &&
+        incoming().submittedBy == request.auth.uid &&
+        isValidPaymentProofCreate(incoming()) &&
+        (isSuperAdmin() || belongsToCompany(incoming().companyId));
+      allow update: if isSignedIn() && isValidId(proofId) && (
+        canManageFinance(existing().companyId) ||
+        (
+          existing().submittedBy == request.auth.uid &&
+          existing().status in ['pending', 'rejected'] &&
+          incoming().status == 'cancelled' &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+        )
+      );
+      allow delete: if false;
+    }
+
+    // COMMUNITY POSTS (Isolated per condominium feed)
+    match /community_posts/{postId} {
+      allow get: if isValidId(postId) && (isSuperAdmin() || belongsToCompany(existing().companyId));
+      allow list: if isSignedIn() && (
+        isSuperAdmin() ||
+        (hasActiveProfile() && existing().companyId == currentUserData().companyId)
+      );
+      allow create: if isSignedIn() && isValidId(postId) &&
+        incoming().authorId == request.auth.uid &&
+        isValidCommunityPostCreate(incoming()) &&
+        (isSuperAdmin() || belongsToCompany(incoming().companyId)) &&
+        (
+          (incoming().isOfficial == false && incoming().pinned == false) ||
+          canManageTenantOperations(incoming().companyId)
+        );
+      allow update: if isSignedIn() && isValidId(postId) && (
+        canManageTenantOperations(existing().companyId) ||
+        (
+          existing().authorId == request.auth.uid &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['title', 'content', 'category', 'status', 'updatedAt'])
+        ) ||
+        (
+          (isSuperAdmin() || belongsToCompany(existing().companyId)) &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['likedBy', 'reportedBy', 'commentsCount', 'updatedAt'])
+        )
+      );
+      allow delete: if isValidId(postId) && (
+        canManageCompany(existing().companyId) ||
+        (isSignedIn() && existing().authorId == request.auth.uid)
+      );
+    }
+
+    // COMMUNITY COMMENTS
+    match /community_comments/{commentId} {
+      allow get: if isValidId(commentId) && (isSuperAdmin() || belongsToCompany(existing().companyId));
+      allow list: if isSignedIn() && (
+        isSuperAdmin() ||
+        (hasActiveProfile() && existing().companyId == currentUserData().companyId)
+      );
+      allow create: if isSignedIn() && isValidId(commentId) &&
+        incoming().authorId == request.auth.uid &&
+        incoming().content is string && incoming().content.size() >= 1 && incoming().content.size() <= 800 &&
+        incoming().status == 'active' &&
+        incoming().createdAt == request.time &&
+        (isSuperAdmin() || belongsToCompany(incoming().companyId));
+      allow update: if isSignedIn() && isValidId(commentId) && (
+        canManageTenantOperations(existing().companyId) ||
+        existing().authorId == request.auth.uid
+      );
+      allow delete: if isValidId(commentId) && (
+        canManageTenantOperations(existing().companyId) ||
+        (isSignedIn() && existing().authorId == request.auth.uid)
+      );
+    }
+
+    // VISITOR PASSES (Opaque random QR token — no PII embedded)
+    match /visitor_passes/{passId} {
+      allow get: if isValidId(passId) && (
+        canManageSecurity(existing().companyId) ||
+        canManageTenantOperations(existing().companyId) ||
+        (isSignedIn() && existing().residentUid == request.auth.uid)
+      );
+      allow list: if isSignedIn() && (
+        isSuperAdmin() ||
+        (hasActiveProfile() && currentUserData().role in ['company_admin', 'condo_manager', 'admin_staff', 'doorman', 'security'] && existing().companyId == currentUserData().companyId) ||
+        existing().residentUid == request.auth.uid
+      );
+      allow create: if isSignedIn() && isValidId(passId) &&
+        incoming().residentUid == request.auth.uid &&
+        isValidVisitorPassCreate(incoming()) &&
+        (isSuperAdmin() || belongsToCompany(incoming().companyId));
+      allow update: if isSignedIn() && isValidId(passId) && (
+        canManageSecurity(existing().companyId) ||
+        canManageTenantOperations(existing().companyId) ||
+        (
+          existing().residentUid == request.auth.uid &&
+          incoming().status == 'revoked' &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+        )
+      );
+      allow delete: if isValidId(passId) && canManageCompany(existing().companyId);
+    }
+
+    // ACCESS LOGS (Strictly append-only gatehouse audit)
+    match /access_logs/{logId} {
+      allow get: if isValidId(logId) && (canManageSecurity(existing().companyId) || canManageCompany(existing().companyId));
+      allow list: if isSignedIn() && (
+        isSuperAdmin() ||
+        (hasActiveProfile() && currentUserData().role in ['company_admin', 'condo_manager', 'admin_staff', 'doorman', 'security'] && existing().companyId == currentUserData().companyId)
+      );
+      allow create: if isSignedIn() && isValidId(logId) &&
+        incoming().guardUid == request.auth.uid &&
+        (canManageSecurity(incoming().companyId) || canManageCompany(incoming().companyId));
+      allow update, delete: if false;
+    }
+
+    // DOCUMENTS LIBRARY
+    match /documents/{docId} {
+      allow get: if isValidId(docId) && (isSuperAdmin() || belongsToCompany(existing().companyId));
+      allow list: if isSignedIn() && (
+        isSuperAdmin() ||
+        (hasActiveProfile() && existing().companyId == currentUserData().companyId)
+      );
+      allow create, update: if isSignedIn() && isValidId(docId) && canManageTenantOperations(incoming().companyId);
+      allow delete: if isSignedIn() && isValidId(docId) && canManageTenantOperations(existing().companyId);
+    }
+
+    // DELIVERIES / ENCOMENDAS
+    match /deliveries/{deliveryId} {
+      allow get: if isValidId(deliveryId) && (
+        canManageSecurity(existing().companyId) ||
+        canManageTenantOperations(existing().companyId) ||
+        (isSignedIn() && existing().recipientUid == request.auth.uid)
+      );
+      allow list: if isSignedIn() && (
+        isSuperAdmin() ||
+        (hasActiveProfile() && currentUserData().role in ['company_admin', 'condo_manager', 'admin_staff', 'doorman', 'security'] && existing().companyId == currentUserData().companyId) ||
+        existing().recipientUid == request.auth.uid
+      );
+      allow create: if isSignedIn() && isValidId(deliveryId) &&
+        (canManageSecurity(incoming().companyId) || canManageTenantOperations(incoming().companyId));
+      allow update: if isSignedIn() && isValidId(deliveryId) && (
+        canManageSecurity(existing().companyId) ||
+        canManageTenantOperations(existing().companyId) ||
+        (
+          existing().recipientUid == request.auth.uid &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'pickedUpByName', 'pickedUpAt', 'updatedAt'])
+        )
+      );
+      allow delete: if isValidId(deliveryId) && canManageCompany(existing().companyId);
+    }
+
+    // PRIVATE CHAT CONVERSATIONS & MESSAGES
+    match /conversations/{conversationId} {
+      allow get: if isValidId(conversationId) && (
+        canManageTenantOperations(existing().companyId) ||
+        (isSignedIn() && existing().residentUid == request.auth.uid)
+      );
+      allow list: if isSignedIn() && (
+        isSuperAdmin() ||
+        (hasActiveProfile() && currentUserData().role in ['company_admin', 'condo_manager', 'admin_staff', 'finance_director'] && existing().companyId == currentUserData().companyId) ||
+        existing().residentUid == request.auth.uid
+      );
+      allow create: if isSignedIn() && isValidId(conversationId) &&
+        incoming().residentUid == request.auth.uid &&
+        (isSuperAdmin() || belongsToCompany(incoming().companyId));
+      allow update: if isSignedIn() && isValidId(conversationId) && (
+        canManageTenantOperations(existing().companyId) ||
+        existing().residentUid == request.auth.uid
+      );
+      allow delete: if isValidId(conversationId) && canManageCompany(existing().companyId);
+
+      match /messages/{messageId} {
+        allow read: if isSignedIn() && (
+          isSuperAdmin() ||
+          get(/databases/$(database)/documents/conversations/$(conversationId)).data.residentUid == request.auth.uid ||
+          canManageTenantOperations(get(/databases/$(database)/documents/conversations/$(conversationId)).data.companyId)
+        );
+        allow create: if isSignedIn() && incoming().senderUid == request.auth.uid && (
+          isSuperAdmin() ||
+          get(/databases/$(database)/documents/conversations/$(conversationId)).data.residentUid == request.auth.uid ||
+          canManageTenantOperations(get(/databases/$(database)/documents/conversations/$(conversationId)).data.companyId)
+        );
+        allow update, delete: if false;
+      }
+    }
+
+    // NOTIFICATIONS (Strictly per-recipient)
+    match /notifications/{notificationId} {
+      allow get: if isValidId(notificationId) && (
+        isSuperAdmin() ||
+        (isSignedIn() && existing().recipientUid == request.auth.uid)
+      );
+      allow list: if isSignedIn() && (
+        isSuperAdmin() ||
+        existing().recipientUid == request.auth.uid
+      );
+      allow create: if isSignedIn() && isValidId(notificationId) &&
+        incoming().title is string && incoming().title.size() >= 1 && incoming().title.size() <= 120 &&
+        incoming().body is string && incoming().body.size() >= 1 && incoming().body.size() <= 320 &&
+        incoming().read == false &&
+        incoming().createdAt == request.time &&
+        (
+          isSuperAdmin() ||
+          (
+            belongsToCompany(incoming().companyId) &&
+            (
+              incoming().recipientUid == request.auth.uid ||
+              (
+                exists(userProfilePath(incoming().recipientUid)) &&
+                get(userProfilePath(incoming().recipientUid)).data.companyId == incoming().companyId
+              )
+            )
+          )
+        );
+      allow update: if isSignedIn() && isValidId(notificationId) &&
+        existing().recipientUid == request.auth.uid &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['read']);
+      allow delete: if isSignedIn() && isValidId(notificationId) && existing().recipientUid == request.auth.uid;
+    }
+
+    // USER PREFERENCES (Theme, notification settings, onboarding state)
+    match /user_preferences/{userId} {
+      allow read, write: if isSignedIn() && request.auth.uid == userId;
+    }
+
+    // SUBSCRIPTION INVOICES (SaaS & Private licensing)
+    match /subscription_invoices/{invoiceId} {
+      allow get: if isValidId(invoiceId) && (
+        isSuperAdmin() ||
+        canManageCompany(existing().companyId)
+      );
+      allow list: if isSignedIn() && (
+        isSuperAdmin() ||
+        (hasActiveProfile() && currentUserData().role in ['company_admin', 'condo_manager'] && existing().companyId == currentUserData().companyId)
+      );
+      allow create, update, delete: if isValidId(invoiceId) && isSuperAdmin();
+    }
+
+    // PLAN CHANGE & PRIVATE MIGRATION REQUESTS
+    match /plan_requests/{requestId} {
+      allow get: if isValidId(requestId) && (
+        isSuperAdmin() ||
+        canManageCompany(existing().companyId)
+      );
+      allow list: if isSignedIn() && (
+        isSuperAdmin() ||
+        (hasActiveProfile() && currentUserData().role in ['company_admin', 'condo_manager'] && existing().companyId == currentUserData().companyId)
+      );
+      allow create: if isSignedIn() && isValidId(requestId) &&
+        incoming().requesterUid == request.auth.uid &&
+        incoming().requestedPlan in ['starter', 'professional', 'business', 'enterprise'] &&
+        incoming().requestedMode in ['cloud', 'private'] &&
+        incoming().estimatedUnits is number && incoming().estimatedUnits >= 1 && incoming().estimatedUnits <= 100000 &&
+        isOptionalString(incoming(), 'notes', 500) &&
+        incoming().status == 'pending' &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        (isSuperAdmin() || canManageCompany(incoming().companyId));
+      allow update, delete: if isValidId(requestId) && isSuperAdmin();
+    }
+
+    // PUBLIC COMMERCIAL LEADS (Landing page quote requests)
+    match /commercial_leads/{leadId} {
+      allow create: if isValidId(leadId) &&
+        incoming().keys().hasAll(['fullName', 'companyName', 'email', 'interestedPlan', 'deploymentMode', 'status', 'createdAt']) &&
+        incoming().keys().hasOnly(['fullName', 'companyName', 'email', 'phone', 'province', 'estimatedUnits', 'interestedPlan', 'deploymentMode', 'message', 'status', 'createdAt']) &&
+        incoming().fullName is string && incoming().fullName.size() >= 2 && incoming().fullName.size() <= 140 &&
+        incoming().companyName is string && incoming().companyName.size() >= 2 && incoming().companyName.size() <= 160 &&
+        incoming().email is string && incoming().email.size() >= 5 && incoming().email.size() <= 160 &&
+        isOptionalString(incoming(), 'phone', 40) &&
+        isOptionalString(incoming(), 'province', 80) &&
+        (!('estimatedUnits' in incoming()) || (incoming().estimatedUnits is number && incoming().estimatedUnits >= 1 && incoming().estimatedUnits <= 100000)) &&
+        incoming().interestedPlan in ['starter', 'professional', 'business', 'enterprise'] &&
+        incoming().deploymentMode in ['cloud', 'private'] &&
+        isOptionalString(incoming(), 'message', 800) &&
+        incoming().status == 'new' &&
+        incoming().createdAt == request.time;
+      allow read, update, delete: if isValidId(leadId) && isSuperAdmin();
+    }
+
+    // AUDIT LOGS (Append-only immutable history)
+    match /audit_logs/{logId} {
+      allow get: if isValidId(logId) && (isSuperAdmin() || canManageCompany(existing().companyId));
+      allow list: if isSignedIn() && (isSuperAdmin() || (hasActiveProfile() && currentUserData().role in ['company_admin', 'condo_manager'] && existing().companyId == currentUserData().companyId));
+      allow create: if isVerifiedUser() &&
+        isValidId(logId) &&
+        isValidAuditLog(incoming()) &&
+        incoming().actorId == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        (isSuperAdmin() || belongsToCompany(incoming().companyId));
+      allow update, delete: if false;
+    }
+  }
+}
+
