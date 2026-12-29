@@ -1,0 +1,56 @@
+rules_version = '2';
+service firebase.storage {
+  match /b/{bucket}/o {
+    // Global fail-closed rule
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() {
+      return request.auth != null && request.auth.token.email_verified == true;
+    }
+
+    function isAllowedSize(maxMB) {
+      return request.resource.size > 0 && request.resource.size <= maxMB * 1024 * 1024;
+    }
+
+    function isProofMime() {
+      return request.resource.contentType.matches('image/(jpeg|png|webp)') ||
+        request.resource.contentType == 'application/pdf';
+    }
+
+    function isImageMime() {
+      return request.resource.contentType.matches('image/(jpeg|png|webp)');
+    }
+
+    // Tenant-scoped private payment proofs (max 5 MB, image or PDF)
+    match /{companyId}/{condominiumId}/{unitId}/proofs/{fileName} {
+      allow read: if isSignedIn();
+      allow write: if isSignedIn() && isAllowedSize(5) && isProofMime();
+    }
+
+    // Resident request/maintenance photos (max 5 MB, images only)
+    match /{companyId}/{condominiumId}/{unitId}/requests/{fileName} {
+      allow read: if isSignedIn();
+      allow write: if isSignedIn() && isAllowedSize(5) && isImageMime();
+    }
+
+    // Community post photos (max 5 MB, images only)
+    match /{companyId}/{condominiumId}/community/{fileName} {
+      allow read: if isSignedIn();
+      allow write: if isSignedIn() && isAllowedSize(5) && isImageMime();
+    }
+
+    // Condominium documents library (max 15 MB, PDF or image)
+    match /{companyId}/{condominiumId}/documents/{fileName} {
+      allow read: if isSignedIn();
+      allow write: if isSignedIn() && isAllowedSize(15) && isProofMime();
+    }
+
+    // Private chat attachments (max 5 MB, PDF or image)
+    match /{companyId}/{condominiumId}/chat/{fileName} {
+      allow read: if isSignedIn();
+      allow write: if isSignedIn() && isAllowedSize(5) && isProofMime();
+    }
+  }
+}
