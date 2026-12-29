@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
+import { BrowserRouter, Navigate, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
 import { DomoraLogo } from './components/DomoraLogo';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { OnboardingPanel } from './components/OnboardingPanel';
@@ -65,12 +65,30 @@ const EMPTY_DATA: WorkspaceData = {
 
 function DomoraShell() {
   const { firebaseUser, profile, authReady, logout, refreshProfile } = useAuth();
-  const [view, setView] = useState<'landing' | 'auth'>('landing');
-  const [authMode, setAuthMode] = useState<'login' | 'register'>('login');
+  const location = useLocation();
+  const navigate = useNavigate();
+  const [view, setView] = useState<'landing' | 'auth'>(() =>
+    location.pathname === '/login' || location.pathname === '/registar' ? 'auth' : 'landing',
+  );
+  const [authMode, setAuthMode] = useState<'login' | 'register'>(() =>
+    location.pathname === '/registar' ? 'register' : 'login',
+  );
   const [activeSection, setActiveSection] = useState<AppSection>('dashboard');
   const [data, setData] = useState<WorkspaceData>(EMPTY_DATA);
   const [loadingData, setLoadingData] = useState(false);
   const [dataError, setDataError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (location.pathname === '/login') {
+      setAuthMode('login');
+      setView('auth');
+    } else if (location.pathname === '/registar') {
+      setAuthMode('register');
+      setView('auth');
+    } else if (location.pathname === '/') {
+      setView('landing');
+    }
+  }, [location.pathname]);
 
   const loadWorkspace = useCallback(async () => {
     if (!profile) return;
@@ -118,13 +136,22 @@ function DomoraShell() {
 
   if (!firebaseUser || !profile) {
     if (view === 'auth') {
-      return <AuthPage initialMode={authMode} onBack={() => setView('landing')} />;
+      return (
+        <AuthPage
+          initialMode={authMode}
+          onBack={() => {
+            setView('landing');
+            navigate('/');
+          }}
+        />
+      );
     }
     return (
       <LandingPage
         onOpenAuth={(mode = 'login') => {
           setAuthMode(mode);
           setView('auth');
+          navigate(mode === 'register' ? '/registar' : '/login');
         }}
       />
     );
