@@ -13,10 +13,10 @@ import type {
 export const BOOTSTRAPPED_SUPER_ADMIN_EMAIL = 'projectocinquenta@gmail.com';
 
 export const BRAND_IMAGES = {
-  hero: '/src/assets/images/hero_condominium_luanda_1798508510196.jpg',
-  vertical: '/src/assets/images/condo_vertical_tower_1798508511157.jpg',
-  horizontal: '/src/assets/images/condo_horizontal_villas_1798508511525.jpg',
-  commercial: '/src/assets/images/condo_commercial_hub_1798508511521.jpg',
+  hero: '/assets/images/hero_condominium_luanda_1798508510196.jpg',
+  vertical: '/assets/images/condo_vertical_tower_1798508511157.jpg',
+  horizontal: '/assets/images/condo_horizontal_villas_1798508511525.jpg',
+  commercial: '/assets/images/condo_commercial_hub_1798508511521.jpg',
 };
 
 export const PLAN_LABELS: Record<SubscriptionPlan, string> = {
