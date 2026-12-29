@@ -4,6 +4,7 @@ import { DomoraLogo } from './components/DomoraLogo';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { OnboardingPanel } from './components/OnboardingPanel';
 import { FeedbackBanner } from './components/ui/FeedbackBanner';
+import { VercelAnalytics } from './components/VercelAnalytics';
 import { AuthProvider, useAuth } from './contexts/AuthContext';
 import { WorkspaceLayout } from './layouts/WorkspaceLayout';
 import { AnalyticsAIModule } from './modules/analytics/AnalyticsAIModule';
@@ -352,6 +353,7 @@ export default function App() {
     <ErrorBoundary>
       <AuthProvider>
         <BrowserRouter>
+          <VercelAnalytics />
           <Routes>
             <Route path="/morador/*" element={<ResidentPortalRouter />} />
             <Route path="/*" element={<DomoraShell />} />
